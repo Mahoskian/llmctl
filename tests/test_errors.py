@@ -9,7 +9,7 @@ from pathlib import Path
 import pytest
 
 from llmctl.commands import restart, start
-from llmctl.core import harnesses, jobs
+from llmctl.core import config, harnesses, jobs
 from llmctl.core.errors import ErrorCode, ExitCode
 from llmctl.core.models import LlmctlError
 
@@ -60,3 +60,10 @@ def test_failures_carry_the_code_of_their_kind():
     assert _code(lambda: restart.run()) == "not_running"
     harnesses.add("mine", ["x"])
     assert _code(lambda: harnesses.add("mine", ["x"])) == "already_exists"
+
+
+@pytest.mark.parametrize("text", ["port = ", 'port = "not a number"'])
+def test_a_bad_config_file_is_a_coded_error(text):
+    with pytest.raises(LlmctlError, match="bad config file") as info:
+        config.parse(text)
+    assert info.value.code == "bad_config"
