@@ -730,6 +730,15 @@ def test_a_text_answer_is_the_output_as_printed_however_long(served):
     assert result.answer == f"    def f():\r\n\f        return 1\n{numbers}"
 
 
+def test_a_job_of_a_format_not_known_here_is_read_as_text():
+    # A job.json written by a newer llmctl, naming a format added later.
+    folder = _job_folder("newer", exit_code=0)
+    job = jobs.load("newer").model_copy(update={"output": "yaml"})
+    (folder / "job.json").write_text(job.model_dump_json())
+    result = harness.result("newer")
+    assert (result.state, result.answer) == ("done", (folder / "out.jsonl").read_text().strip())
+
+
 def test_a_running_text_harness_reports_its_lines_so_far():
     folder = _job_folder("plainrun")
     job = jobs.load("plainrun").model_copy(update={"output": "text"})
