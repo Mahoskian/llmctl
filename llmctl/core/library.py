@@ -8,6 +8,7 @@ from pathlib import Path
 
 from . import config
 from .controller import Controller
+from .errors import ErrorCode
 from .models import (
     AddResult,
     LlmctlError,
@@ -47,18 +48,29 @@ def add(
     """Append a model to the config file, leaving the rest of it untouched."""
     file = file.expanduser().resolve()
     if not file.is_file():
-        raise LlmctlError(f"model file not found: {file}")
+        raise LlmctlError(f"model file not found: {file}", code=ErrorCode.FILE_NOT_FOUND)
     if is_mmproj(file):
-        raise LlmctlError(f"{file.name} is a vision component, not a model")
+        raise LlmctlError(
+            f"{file.name} is a vision component, not a model", code=ErrorCode.INVALID_ARGUMENT
+        )
     cfg = config.load()
     name = name or slug(file)
     if not re.fullmatch(r"[A-Za-z0-9_.-]+", name):
-        raise LlmctlError(f"invalid model name '{name}': use letters, digits, '-', '_' and '.'")
+        raise LlmctlError(
+            f"invalid model name '{name}': use letters, digits, '-', '_' and '.'",
+            code=ErrorCode.INVALID_ARGUMENT,
+        )
     if name in cfg.models:
-        raise LlmctlError(f"a model named '{name}' is already configured (pick one with --name)")
+        raise LlmctlError(
+            f"a model named '{name}' is already configured (pick one with --name)",
+            code=ErrorCode.ALREADY_EXISTS,
+        )
     for existing_name, existing in cfg.models.items():
         if existing.file.resolve() == file:
-            raise LlmctlError(f"that file is already configured as '{existing_name}'")
+            raise LlmctlError(
+                f"that file is already configured as '{existing_name}'",
+                code=ErrorCode.ALREADY_EXISTS,
+            )
     mmproj = mmproj.expanduser().resolve() if mmproj else find_mmproj(file)
 
     # json.dumps gives valid TOML basic strings and arrays of strings.
@@ -79,7 +91,7 @@ def scan(directory: Path | None = None, *, add_new: bool = False) -> ScanResult:
     """Find model files under `directory`; with `add_new`, register the new ones."""
     directory = (directory or DEFAULT_SCAN_DIR).expanduser()
     if not directory.is_dir():
-        raise LlmctlError(f"not a directory: {directory}")
+        raise LlmctlError(f"not a directory: {directory}", code=ErrorCode.FILE_NOT_FOUND)
     configured = {m.file.resolve(): name for name, m in config.load().models.items()}
     entries = []
     for file in sorted(directory.rglob("*.gguf")):
@@ -126,17 +138,25 @@ def remove(name: str, *, delete_files: bool = False) -> RemoveResult:
     model = cfg.models.get(name)
     if model is None:
         known = ", ".join(cfg.models) or "none"
-        raise LlmctlError(f"unknown model '{name}' (known: {known})")
+        raise LlmctlError(
+            f"unknown model '{name}' (known: {known})", code=ErrorCode.MODEL_NOT_FOUND
+        )
     controller = Controller(cfg)
     record = controller.record() if controller.session.exists() else None
     if record is not None and record.plan.model == name:
-        raise LlmctlError(f"'{name}' is running; stop it first with 'llmctl stop'")
+        raise LlmctlError(
+            f"'{name}' is running; stop it first with 'llmctl stop'",
+            code=ErrorCode.MODEL_RUNNING,
+        )
 
     path = config.config_path()
     path.write_text(drop_block(path.read_text(), "models", name))
     remaining = config.load().models
     if name in remaining:
-        raise LlmctlError(f"could not find the [models.{name}] block in {path}; edit it by hand")
+        raise LlmctlError(
+            f"could not find the [models.{name}] block in {path}; edit it by hand",
+            code=ErrorCode.BAD_CONFIG,
+        )
 
     result = RemoveResult(name=name, file=model.file, config_path=path)
     if delete_files:

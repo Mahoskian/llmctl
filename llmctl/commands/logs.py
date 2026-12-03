@@ -8,6 +8,7 @@ import typer
 
 from ..core import config
 from ..core.controller import Controller
+from ..core.errors import ErrorCode
 from ..core.models import LlmctlError, LogTail
 from ..ui import views
 from ..ui.console import emit
@@ -21,7 +22,7 @@ def follow(*, lines: int = 50) -> None:
     """Stream the log as it grows. Does not return on success."""
     path = Controller(config.load()).log_path
     if not path.exists():
-        raise LlmctlError(f"no log yet: {path}")
+        raise LlmctlError(f"no log yet: {path}", code=ErrorCode.FILE_NOT_FOUND)
     os.execvp("tail", ["tail", "-n", str(lines), "-F", str(path)])
 
 

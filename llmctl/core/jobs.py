@@ -25,6 +25,7 @@ from typing import Any
 from pydantic import BaseModel
 
 from . import config
+from .errors import ErrorCode
 from .models import AskResult, HarnessEnv, JobList, LlmctlError
 from .tmux import TmuxError, TmuxSession
 
@@ -77,29 +78,37 @@ def build(
     harness = cfg.harnesses.get(name)
     if harness is None:
         known = ", ".join(cfg.harnesses) or "none"
-        raise LlmctlError(f"unknown harness '{name}' (known: {known})")
+        raise LlmctlError(
+            f"unknown harness '{name}' (known: {known})", code=ErrorCode.HARNESS_NOT_FOUND
+        )
     if harness.ask is None:
         raise LlmctlError(
-            f"harness '{name}' has no headless mode configured (it needs an 'ask' setting)"
+            f"harness '{name}' has no headless mode configured (it needs an 'ask' setting)",
+            code=ErrorCode.UNSUPPORTED,
         )
     if not prompt.strip():
-        raise LlmctlError("nothing to ask: the prompt is empty")
+        raise LlmctlError("nothing to ask: the prompt is empty", code=ErrorCode.INVALID_ARGUMENT)
     if approval is None:
         approval = "auto-edit" if "auto-edit" in harness.approvals else None
     elif harness.approvals and approval not in harness.approvals:
         raise LlmctlError(
             f"harness '{name}' has no approval mode '{approval}' "
-            f"(it has: {', '.join(harness.approvals)})"
+            f"(it has: {', '.join(harness.approvals)})",
+            code=ErrorCode.INVALID_ARGUMENT,
         )
     if worktree and not harness.worktree:
-        raise LlmctlError(f"harness '{name}' has no worktree support configured")
+        raise LlmctlError(
+            f"harness '{name}' has no worktree support configured", code=ErrorCode.UNSUPPORTED
+        )
 
     cwd = os.getcwd()
     if resume:
         earlier = load(resume)
         if earlier is not None:  # a job id: continue its conversation, where it ran
             if earlier.session_id is None:
-                raise LlmctlError(f"job {resume} has no conversation to resume")
+                raise LlmctlError(
+                    f"job {resume} has no conversation to resume", code=ErrorCode.NO_CONVERSATION
+                )
             session_id, cwd = earlier.session_id, earlier.cwd
         else:
             session_id = resume  # the harness's own session id
@@ -122,7 +131,9 @@ def build(
     try:
         command = [word.format(**values) for word in parts]
     except (KeyError, IndexError, ValueError) as exc:
-        raise LlmctlError(f"harness '{name}' has a bad placeholder: {exc}") from exc
+        raise LlmctlError(
+            f"harness '{name}' has a bad placeholder: {exc}", code=ErrorCode.BAD_CONFIG
+        ) from exc
     command += [*(extra or []), prompt]
     return Job(
         id=secrets.token_hex(3),
@@ -155,7 +166,7 @@ def _save(job: Job) -> None:
 def run(job: Job, settings: HarnessEnv, *, detach: bool = False) -> AskResult:
     """Run `job`: to completion, or detached in its own tmux session."""
     if not Path(job.cwd).is_dir():
-        raise LlmctlError(f"directory not found: {job.cwd}")
+        raise LlmctlError(f"directory not found: {job.cwd}", code=ErrorCode.FILE_NOT_FOUND)
     env = {**settings.variables, **_paths(job.id)}
     wrapped = ["sh", "-c", WRAPPER, "sh", *job.command]
     if detach:
@@ -165,7 +176,7 @@ def run(job: Job, settings: HarnessEnv, *, detach: bool = False) -> AskResult:
         try:
             session.create_interactive(wrapped, cwd=job.cwd, env=env)
         except TmuxError as exc:
-            raise LlmctlError(str(exc)) from exc
+            raise LlmctlError(str(exc), code=ErrorCode.TMUX_FAILED) from exc
     else:
         _save(job)
         subprocess.run(
@@ -211,7 +222,9 @@ def result(job_id: str) -> AskResult:
     """Where `job_id` stands, read from its files."""
     job = load(job_id)
     if job is None:
-        raise LlmctlError(f"unknown job '{job_id}' (see 'llmctl harness jobs')")
+        raise LlmctlError(
+            f"unknown job '{job_id}' (see 'llmctl harness jobs')", code=ErrorCode.JOB_NOT_FOUND
+        )
     folder = _dir(job_id)
     out = AskResult(
         job=job.id,
@@ -290,7 +303,9 @@ def cancel(job_id: str) -> AskResult:
     """Stop a detached job that is still running."""
     job = load(job_id)
     if job is None:
-        raise LlmctlError(f"unknown job '{job_id}' (see 'llmctl harness jobs')")
+        raise LlmctlError(
+            f"unknown job '{job_id}' (see 'llmctl harness jobs')", code=ErrorCode.JOB_NOT_FOUND
+        )
     if job.tmux_session:
         TmuxSession(name=job.tmux_session).kill()
     return result(job_id)

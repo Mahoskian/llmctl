@@ -10,6 +10,7 @@ from typing import Any
 from pydantic import BaseModel
 
 from .config import Config, Model
+from .errors import ErrorCode
 from .models import LlmctlError, ServePlan
 
 
@@ -81,9 +82,12 @@ def chat(url: str, body: dict[str, Any], timeout: float = 600.0) -> dict[str, An
             return json.loads(resp.read())
     except urllib.error.HTTPError as exc:
         detail = exc.read().decode(errors="replace")[:300]
-        raise LlmctlError(f"the server rejected the request ({exc.code}): {detail}") from exc
+        raise LlmctlError(
+            f"the server rejected the request ({exc.code}): {detail}",
+            code=ErrorCode.REQUEST_FAILED,
+        ) from exc
     except (urllib.error.URLError, OSError, ValueError) as exc:
-        raise LlmctlError(f"request to {url} failed: {exc}") from exc
+        raise LlmctlError(f"request to {url} failed: {exc}", code=ErrorCode.REQUEST_FAILED) from exc
 
 
 def model_id(url: str) -> str | None:

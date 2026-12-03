@@ -18,6 +18,7 @@ from pydantic import BaseModel
 
 from . import gpu, server
 from .config import Config, state_dir
+from .errors import ErrorCode
 from .models import (
     LlmctlError,
     LogTail,
@@ -113,13 +114,22 @@ class Controller:
         self, plan: ServePlan, *, wait: bool = True, timeout: float = START_TIMEOUT
     ) -> StartResult:
         """Launch `plan` detached. Refuses if anything is already up."""
-        for label, path in (("llama-server", plan.command[0]), ("model file", str(plan.file))):
+        for label, path, code in (
+            ("llama-server", plan.command[0], ErrorCode.SERVER_NOT_FOUND),
+            ("model file", str(plan.file), ErrorCode.FILE_NOT_FOUND),
+        ):
             if not os.path.exists(path):
-                raise LlmctlError(f"{label} not found: {path}")
+                raise LlmctlError(f"{label} not found: {path}", code=code)
         if self.session.exists():
-            raise LlmctlError("a server is already running. Use 'llmctl restart' or 'llmctl stop'.")
+            raise LlmctlError(
+                "a server is already running. Use 'llmctl restart' or 'llmctl stop'.",
+                code=ErrorCode.ALREADY_RUNNING,
+            )
         if server.probe(plan.url) is not None:
-            raise LlmctlError(f"something else is already serving on port {plan.port}")
+            raise LlmctlError(
+                f"something else is already serving on port {plan.port}",
+                code=ErrorCode.PORT_IN_USE,
+            )
 
         warnings = []
         card = gpu.info()
@@ -137,7 +147,7 @@ class Controller:
         try:
             self.session.create(command)
         except TmuxError as exc:
-            raise LlmctlError(str(exc)) from exc
+            raise LlmctlError(str(exc), code=ErrorCode.TMUX_FAILED) from exc
         self._write_record(plan)
 
         result = StartResult(

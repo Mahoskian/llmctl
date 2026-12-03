@@ -8,6 +8,7 @@ import typer
 
 from ..core import config, server
 from ..core.controller import START_TIMEOUT, Controller
+from ..core.errors import ErrorCode
 from ..core.models import LlmctlError, ServePlan, StartResult
 from ..ui import views
 from ..ui.console import emit
@@ -27,7 +28,9 @@ def plan(
     model = cfg.models.get(name)
     if model is None:
         known = ", ".join(cfg.models) or "none"
-        raise LlmctlError(f"unknown model '{name}' (known: {known})")
+        raise LlmctlError(
+            f"unknown model '{name}' (known: {known})", code=ErrorCode.MODEL_NOT_FOUND
+        )
     return server.plan(
         cfg, name, model, ctx=ctx, host=host, port=port, headroom=headroom, vision=vision
     )
@@ -53,11 +56,17 @@ def run(
 
 def foreground(serve_plan: ServePlan) -> None:
     """Replace this process with llama-server. Does not return on success."""
-    for label, path in (("llama-server", serve_plan.command[0]), ("model", str(serve_plan.file))):
+    for label, path, code in (
+        ("llama-server", serve_plan.command[0], ErrorCode.SERVER_NOT_FOUND),
+        ("model", str(serve_plan.file), ErrorCode.FILE_NOT_FOUND),
+    ):
         if not os.path.exists(path):
-            raise LlmctlError(f"{label} not found: {path}")
+            raise LlmctlError(f"{label} not found: {path}", code=code)
     if server.probe(serve_plan.url) is not None:
-        raise LlmctlError(f"something is already serving on port {serve_plan.port}")
+        raise LlmctlError(
+            f"something is already serving on port {serve_plan.port}",
+            code=ErrorCode.PORT_IN_USE,
+        )
     os.execv(serve_plan.command[0], serve_plan.command)
 
 

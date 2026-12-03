@@ -8,6 +8,7 @@ import re
 import shutil
 
 from . import config
+from .errors import ErrorCode
 from .library import drop_block
 from .models import (
     HarnessChange,
@@ -70,10 +71,11 @@ def resolve(argv: list[str], settings: HarnessEnv) -> tuple[str, list[str]]:
         command = [word.format(**values) for word in harness.command]
     except (KeyError, IndexError, ValueError) as exc:
         raise LlmctlError(
-            f"harness '{argv[0]}' has a bad placeholder (use {PLACEHOLDERS}): {exc}"
+            f"harness '{argv[0]}' has a bad placeholder (use {PLACEHOLDERS}): {exc}",
+            code=ErrorCode.BAD_CONFIG,
         ) from exc
     if not command:
-        raise LlmctlError(f"harness '{argv[0]}' has an empty command")
+        raise LlmctlError(f"harness '{argv[0]}' has an empty command", code=ErrorCode.BAD_CONFIG)
     return argv[0], command + argv[1:]
 
 
@@ -87,11 +89,11 @@ def open_session(name: str, command: list[str], settings: HarnessEnv) -> Harness
             name=name, session=session.name, command=command, cwd=cwd, created=False
         )
     if shutil.which(command[0]) is None:
-        raise LlmctlError(f"command not found: {command[0]}")
+        raise LlmctlError(f"command not found: {command[0]}", code=ErrorCode.COMMAND_NOT_FOUND)
     try:
         session.create_interactive(command, cwd=cwd, env=settings.variables)
     except TmuxError as exc:
-        raise LlmctlError(str(exc)) from exc
+        raise LlmctlError(str(exc), code=ErrorCode.TMUX_FAILED) from exc
     return HarnessSession(name=name, session=session.name, command=command, cwd=cwd, created=True)
 
 
@@ -103,16 +105,25 @@ def stop(name: str) -> HarnessStop:
 def add(name: str, command: list[str]) -> HarnessChange:
     """Define a harness in the config file. A built-in of the same name is overridden."""
     if not re.fullmatch(r"[A-Za-z0-9_-]+", name):
-        raise LlmctlError(f"invalid harness name '{name}': use letters, digits, '-' and '_'")
+        raise LlmctlError(
+            f"invalid harness name '{name}': use letters, digits, '-' and '_'",
+            code=ErrorCode.INVALID_ARGUMENT,
+        )
     if not command:
-        raise LlmctlError("a harness needs a command")
+        raise LlmctlError("a harness needs a command", code=ErrorCode.INVALID_ARGUMENT)
     config.load()
     if name in defined_in_file():
-        raise LlmctlError(f"a harness named '{name}' is already in the config; remove it first")
+        raise LlmctlError(
+            f"a harness named '{name}' is already in the config; remove it first",
+            code=ErrorCode.ALREADY_EXISTS,
+        )
     try:
         [word.format(url="", model="", key="") for word in command]
     except (KeyError, IndexError, ValueError) as exc:
-        raise LlmctlError(f"bad placeholder in the command (use {PLACEHOLDERS}): {exc}") from exc
+        raise LlmctlError(
+            f"bad placeholder in the command (use {PLACEHOLDERS}): {exc}",
+            code=ErrorCode.INVALID_ARGUMENT,
+        ) from exc
     path = config.config_path()
     block = f"\n[harnesses.{name}]\ncommand = {json.dumps(command)}\n"
     path.write_text(path.read_text().rstrip("\n") + "\n" + block)
@@ -125,13 +136,21 @@ def remove(name: str) -> HarnessChange:
     cfg = config.load()
     if name not in cfg.harnesses:
         known = ", ".join(cfg.harnesses) or "none"
-        raise LlmctlError(f"unknown harness '{name}' (known: {known})")
+        raise LlmctlError(
+            f"unknown harness '{name}' (known: {known})", code=ErrorCode.HARNESS_NOT_FOUND
+        )
     if name not in defined_in_file():
-        raise LlmctlError(f"'{name}' is built in and cannot be removed; 'add' can override it")
+        raise LlmctlError(
+            f"'{name}' is built in and cannot be removed; 'add' can override it",
+            code=ErrorCode.UNSUPPORTED,
+        )
     path = config.config_path()
     path.write_text(drop_block(path.read_text(), "harnesses", name))
     if name in defined_in_file():
-        raise LlmctlError(f"could not find the [harnesses.{name}] block in {path}; edit by hand")
+        raise LlmctlError(
+            f"could not find the [harnesses.{name}] block in {path}; edit by hand",
+            code=ErrorCode.BAD_CONFIG,
+        )
     return HarnessChange(names=[name], config_path=path)
 
 

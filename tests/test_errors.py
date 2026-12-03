@@ -1,0 +1,62 @@
+"""Error codes: every failure names a stable code, and the code decides the exit code."""
+
+from __future__ import annotations
+
+import ast
+import re
+from pathlib import Path
+
+import pytest
+
+from llmctl.commands import restart, start
+from llmctl.core import harnesses, jobs
+from llmctl.core.errors import ErrorCode, ExitCode
+from llmctl.core.models import LlmctlError
+
+PACKAGE = Path(__file__).parent.parent / "llmctl"
+
+
+def test_every_raise_names_a_code():
+    # Static, so a raise on a path no test reaches cannot slip through without one.
+    missing = []
+    for path in PACKAGE.rglob("*.py"):
+        for node in ast.walk(ast.parse(path.read_text())):
+            if (
+                isinstance(node, ast.Call)
+                and isinstance(node.func, ast.Name)
+                and node.func.id == "LlmctlError"
+                and not any(keyword.arg == "code" for keyword in node.keywords)
+            ):
+                missing.append(f"{path.relative_to(PACKAGE.parent)}:{node.lineno}")
+    assert missing == []
+
+
+def test_codes_are_unique_and_each_has_an_error_class():
+    assert len(ErrorCode.__members__) == len(ErrorCode)  # no two names share a string
+    for code in ErrorCode:
+        assert re.fullmatch(r"[a-z]+(_[a-z]+)*", code.value), code
+        # 2 is typer's: llmctl's own failures never claim it.
+        assert code.exit_code in {1, 3, 4, 5}, code
+    assert {code.exit_code for code in ErrorCode} == set(ExitCode) - {ExitCode.USAGE}
+
+
+def test_the_code_is_part_of_the_error():
+    error = LlmctlError("no", code=ErrorCode.JOB_NOT_FOUND, hint="look elsewhere")
+    assert (str(error), error.code, error.hint) == ("no", "job_not_found", "look elsewhere")
+    assert LlmctlError("no", code=ErrorCode.START_FAILED).hint is None
+
+
+def _code(call) -> str:
+    with pytest.raises(LlmctlError) as info:
+        call()
+    return info.value.code
+
+
+def test_failures_carry_the_code_of_their_kind():
+    assert _code(lambda: harnesses.add("bad name!", ["x"])) == "invalid_argument"
+    assert _code(lambda: start.plan("nope")) == "model_not_found"
+    assert _code(lambda: harnesses.remove("nope")) == "harness_not_found"
+    assert _code(lambda: jobs.result("nope")) == "job_not_found"
+    assert _code(lambda: restart.run()) == "not_running"
+    harnesses.add("mine", ["x"])
+    assert _code(lambda: harnesses.add("mine", ["x"])) == "already_exists"
