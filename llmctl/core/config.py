@@ -15,8 +15,9 @@ from typing import Any
 
 import tomlkit
 from pydantic import BaseModel, Field, ValidationError
+from tomlkit.container import Container
 from tomlkit.exceptions import TOMLKitError
-from tomlkit.items import InlineTable
+from tomlkit.items import AoT, Comment, InlineTable, Item, Key, Null, Table, Whitespace
 
 from .errors import ErrorCode, LlmctlError
 
@@ -235,5 +236,108 @@ def add_table(
 
 
 def remove_table(document: tomlkit.TOMLDocument, table: str, name: str) -> None:
-    """Remove the <table>.<name> entry, however the file spells it."""
+    """Remove the <table>.<name> entry, however the file spells it.
+
+    A comment block directly above a header belongs to that header's table: it goes
+    with the table, and the block above the next table stays. Comments a blank line
+    sets apart from the removed table's keys sit between tables, so they stay too.
+    """
+    path = _header_path(document, table, name)
+    if path is None:  # inline tables and dotted keys have no header to sit between
+        del document[table][name]
+        return
+    entry = path[-1][0].body[path[-1][1]][1]
+    assert isinstance(entry, Table)
+
+    # tomlkit keeps the lines above a header at the end of whatever renders before it.
+    target, at = _rendered_before(path)
+    end = len(target.body) if at is None else at
+    start = end
+    while start > 0 and isinstance(target.body[start - 1][1], Comment | Null):
+        start -= 1
+    for index in range(start, end):
+        target.body[index] = (None, Null())
+
+    last = _rendered_last(entry.value)
+    trailing: list[Item] = []
+    for _, item in reversed(last.body):
+        if not isinstance(item, Comment | Whitespace | Null):
+            break
+        if not isinstance(item, Null):
+            trailing.insert(0, item)
+    blanks = [i for i, item in enumerate(trailing) if _is_blank(item)]
+    if blanks:
+        kept = trailing[blanks[0] + 1 :]
+    elif last is not _rendered_last(document):  # comments directly above the next header
+        kept = trailing
+    else:  # comments run on from the last table's keys at the end of the file: its own
+        kept = []
+
     del document[table][name]
+    # tomlkit indexes keys by their place in the body, so an insert moves the later ones.
+    if at is not None:
+        for key, index in target._map.items():
+            if isinstance(index, tuple):
+                target._map[key] = tuple(i + len(kept) if i >= at else i for i in index)
+            elif index >= at:
+                target._map[key] = index + len(kept)
+    target.body[end:end] = [(None, item) for item in kept]
+
+
+def _header_path(
+    document: tomlkit.TOMLDocument, table: str, name: str
+) -> list[tuple[Container, int]] | None:
+    """Where the [<table>.<name>] table sits: (container, index) from the root down.
+
+    None when the entry is not a table under a header of its own.
+    """
+    for index, (key, item) in enumerate(document.body):
+        if key is None or key.is_dotted() or key.key != table or not isinstance(item, Table):
+            continue
+        for sub_index, (sub_key, sub_item) in enumerate(item.value.body):
+            if sub_key is not None and sub_key.key == name:
+                if sub_key.is_dotted() or not isinstance(sub_item, Table):
+                    return None
+                return [(document, index), (item.value, sub_index)]
+    return None
+
+
+def _rendered_before(path: list[tuple[Container, int]]) -> tuple[Container, int | None]:
+    """The container that renders right before the entry at the end of `path`, and the
+    index there to insert at (None: its end)."""
+    for depth in reversed(range(len(path))):
+        container, index = path[depth]
+        previous = _last_header_table(container.body[:index])
+        if previous is not None:
+            return _rendered_last(previous), None
+        if depth == 0:
+            return container, index
+        owner = path[depth - 1][0].body[path[depth - 1][1]][1]
+        # A super table cannot hold comments: it would print a header of its own.
+        if isinstance(owner, Table) and not owner.is_super_table():
+            return container, index
+    raise AssertionError("the root always holds comments")
+
+
+def _last_header_table(body: list[tuple[Key | None, Item]]) -> Container | None:
+    """The last item of `body`, if it is a table under a header of its own, as a container."""
+    for key, item in reversed(body):
+        if isinstance(item, Null):
+            continue
+        if isinstance(item, AoT) and item.body:
+            return item.body[-1].value
+        if isinstance(item, Table) and key is not None and not key.is_dotted():
+            return item.value
+        return None
+    return None
+
+
+def _rendered_last(container: Container) -> Container:
+    """The container whose items render last among `container` and the tables in it."""
+    while (inner := _last_header_table(container.body)) is not None:
+        container = inner
+    return container
+
+
+def _is_blank(item: Item) -> bool:
+    return isinstance(item, Whitespace) and "\n" in item.as_string()

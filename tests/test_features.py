@@ -8,10 +8,12 @@ import shutil
 from pathlib import Path
 
 import pytest
+import tomlkit
 from typer.testing import CliRunner
 
 from llmctl.cli import app
 from llmctl.commands import bench, harness, model, start, status
+from llmctl.core import config as core_config
 from llmctl.core import gpu, toolcheck
 from llmctl.core import library as core_library
 from llmctl.core.models import BenchResult, HarnessEnv, LlmctlError
@@ -616,3 +618,86 @@ def test_a_config_edit_that_cannot_be_written_leaves_the_file_alone(tmp_path):
         model.add(file, name="bad")
     assert caught.value.code == "invalid_argument"
     assert cfg.read_text() == before
+
+
+def test_a_comment_right_above_a_header_goes_with_its_own_table_only(tmp_path):
+    cfg = tmp_path / "config" / "llmctl" / "config.toml"
+    original = HAND_WRITTEN.format(file=tmp_path / "other.gguf")
+    cfg.write_text(original)
+    model.remove("big")  # the table above the comment that heads the harness
+    head, _, tail = original.partition("[models.big]")
+    assert cfg.read_text() == head + tail[tail.index("# Agents I use.") :]
+
+    cfg.write_text(
+        'server = "/bin/true"\n'
+        "\n"
+        "# The old agent.\n"
+        "[harnesses.old]\n"
+        'command = ["old"]\n'
+        "# Mine, with no blank line above.\n"
+        "[harnesses.mine]\n"
+        'command = ["sh"]\n'
+        "\n"
+        "[models.a]\n"
+        f'file = "{tmp_path / "a.gguf"}"\n'
+        "\n"
+        "# The end.\n"
+    )
+    harness.remove("old")
+    model.remove("a")
+    assert cfg.read_text() == (
+        'server = "/bin/true"\n'
+        "\n"
+        "# Mine, with no blank line above.\n"
+        "[harnesses.mine]\n"
+        'command = ["sh"]\n'
+        "\n"
+        "# The end.\n"
+    )
+
+
+def test_a_comment_right_above_a_header_stays_when_the_tables_are_out_of_order(tmp_path):
+    cfg = tmp_path / "config" / "llmctl" / "config.toml"
+    cfg.write_text(
+        'server = "/bin/true"\n'
+        "\n"
+        "# First models.\n"
+        "[models.a]\n"
+        f'file = "{tmp_path / "a.gguf"}"\n'
+        "\n"
+        "# Agents.\n"
+        "[harnesses.mine]\n"
+        'command = ["sh"]\n'
+        "\n"
+        "# More models.\n"
+        "[models.b]\n"
+        f'file = "{tmp_path / "b.gguf"}"\n'
+    )
+    model.remove("a")
+    assert cfg.read_text() == (
+        'server = "/bin/true"\n'
+        "\n"
+        "# Agents.\n"
+        "[harnesses.mine]\n"
+        'command = ["sh"]\n'
+        "\n"
+        "# More models.\n"
+        "[models.b]\n"
+        f'file = "{tmp_path / "b.gguf"}"\n'
+    )
+
+
+def test_a_document_still_finds_its_tables_after_a_comment_moves_up():
+    document = tomlkit.parse(
+        'server = "x"\n\n[harnesses.old]\ncommand = ["old"]\n# Mine.\n[harnesses.mine]\n'
+        'command = ["sh"]\n\n[models.a]\nfile = "a.gguf"\n'
+    )
+    core_config.remove_table(document, "harnesses", "old")
+    assert document["harnesses"]["mine"]["command"] == ["sh"]
+    assert document["models"]["a"]["file"] == "a.gguf"
+
+
+def test_comments_that_run_on_from_the_last_table_go_with_it():
+    document = tomlkit.parse('[models.z]\nfile = "z"\n\n[models.a]\nfile = "a"\n# mmproj = "x"\n')
+    core_config.remove_table(document, "models", "a")
+    assert tomlkit.dumps(document).rstrip("\n") == '[models.z]\nfile = "z"'
