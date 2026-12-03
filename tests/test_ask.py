@@ -18,9 +18,11 @@ from pathlib import Path
 import pytest
 from typer.testing import CliRunner
 
+from llmctl import cli
 from llmctl.cli import app
 from llmctl.commands import harness, start, status
 from llmctl.core import config, jobs
+from llmctl.core.errors import ErrorCode
 from llmctl.core.models import AskResult, HarnessEnv, LlmctlError
 from llmctl.core.tmux import TmuxServer
 from llmctl.ui import views
@@ -570,6 +572,18 @@ def test_cli_jobs_prune(served):
         out = runner.invoke(app, ["harness", "jobs", "prune", "--days", days, "--json"])
         assert out.exit_code == 2, out.output  # a usage error from typer, not a traceback
         assert "Invalid value for '--days'" in out.output
+
+
+def test_a_failed_prune_under_the_jobs_json_flag_is_an_error_document(monkeypatch, capsys):
+    def failing(older_than):
+        raise LlmctlError("the jobs folder cannot be read", code=ErrorCode.FILE_NOT_FOUND)
+
+    monkeypatch.setattr(jobs, "prune", failing)
+    monkeypatch.setattr("sys.argv", ["llmctl", "harness", "jobs", "--json", "prune"])
+    with pytest.raises(SystemExit):
+        cli.main()
+    document = json.loads(capsys.readouterr().out)
+    assert document["error"]["message"] == "the jobs folder cannot be read"
 
 
 def test_jobs_lists_newest_first(served):

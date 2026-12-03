@@ -27,7 +27,7 @@ from ..core.models import (
     JobPrune,
     LlmctlError,
 )
-from ..ui import views
+from ..ui import console, views
 from ..ui.console import emit, json_option
 
 
@@ -331,7 +331,9 @@ def jobs_prune_command(
     as_json: bool = json_option(),
 ) -> None:
     """Remove old finished tasks and their output; running ones are kept."""
-    as_json = as_json or ctx.parent.params["as_json"]  # `jobs --json prune` asks for it too
+    if ctx.parent.params["as_json"]:  # `jobs --json prune` asks for it too
+        # prune's own --json, parsed after the group's, noted False for a failure
+        as_json = console.json_requested = True
     emit(job_prune(days), as_json, views.show_job_prune)
 
 
