@@ -1,0 +1,41 @@
+[project]
+name = "llmctl"
+version = "0.1.0"
+description = "Launch and inspect local llama.cpp model servers"
+license = "MIT"
+requires-python = ">=3.12"
+dependencies = [
+    "typer>=0.15",
+    "rich>=13.9",
+    "pydantic>=2.10",
+]
+
+[project.scripts]
+llmctl = "llmctl.cli:main"
+
+[dependency-groups]
+dev = [
+    "pytest>=8.3",
+    "ruff>=0.8",
+]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["llmctl"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B"]
+
+[tool.ruff.lint.per-file-ignores]
+# typer's documented idiom is calling Option()/Argument() in argument defaults.
+"llmctl/commands/*.py" = ["B008"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
