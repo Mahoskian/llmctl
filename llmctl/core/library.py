@@ -62,8 +62,9 @@ def add(
         )
     if name in cfg.models:
         raise LlmctlError(
-            f"a model named '{name}' is already configured (pick one with --name)",
+            f"a model named '{name}' is already configured",
             code=ErrorCode.ALREADY_EXISTS,
+            hint="pick another name with --name",
         )
     for existing_name, existing in cfg.models.items():
         if existing.file.resolve() == file:
@@ -145,8 +146,9 @@ def remove(name: str, *, delete_files: bool = False) -> RemoveResult:
     record = controller.record() if controller.session.exists() else None
     if record is not None and record.plan.model == name:
         raise LlmctlError(
-            f"'{name}' is running; stop it first with 'llmctl stop'",
+            f"'{name}' is running",
             code=ErrorCode.MODEL_RUNNING,
+            hint="stop it first with 'llmctl stop'",
         )
 
     path = config.config_path()
@@ -154,8 +156,9 @@ def remove(name: str, *, delete_files: bool = False) -> RemoveResult:
     remaining = config.load().models
     if name in remaining:
         raise LlmctlError(
-            f"could not find the [models.{name}] block in {path}; edit it by hand",
+            f"could not find the [models.{name}] block in {path}",
             code=ErrorCode.BAD_CONFIG,
+            hint="edit it by hand",
         )
 
     result = RemoveResult(name=name, file=model.file, config_path=path)

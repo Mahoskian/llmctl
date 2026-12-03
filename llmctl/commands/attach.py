@@ -13,8 +13,9 @@ def run() -> None:
     controller = Controller(config.load())
     if not controller.session.exists():
         raise LlmctlError(
-            "no server is running; 'llmctl logs' shows the last run's output",
+            "no server is running",
             code=ErrorCode.NOT_RUNNING,
+            hint="'llmctl logs' shows the last run's output",
         )
     controller.session.attach()
 

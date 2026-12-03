@@ -114,8 +114,9 @@ def add(name: str, command: list[str]) -> HarnessChange:
     config.load()
     if name in defined_in_file():
         raise LlmctlError(
-            f"a harness named '{name}' is already in the config; remove it first",
+            f"a harness named '{name}' is already in the config",
             code=ErrorCode.ALREADY_EXISTS,
+            hint="remove it first",
         )
     try:
         [word.format(url="", model="", key="") for word in command]
@@ -141,15 +142,17 @@ def remove(name: str) -> HarnessChange:
         )
     if name not in defined_in_file():
         raise LlmctlError(
-            f"'{name}' is built in and cannot be removed; 'add' can override it",
+            f"'{name}' is built in and cannot be removed",
             code=ErrorCode.UNSUPPORTED,
+            hint="'add' can override it",
         )
     path = config.config_path()
     path.write_text(drop_block(path.read_text(), "harnesses", name))
     if name in defined_in_file():
         raise LlmctlError(
-            f"could not find the [harnesses.{name}] block in {path}; edit by hand",
+            f"could not find the [harnesses.{name}] block in {path}",
             code=ErrorCode.BAD_CONFIG,
+            hint="edit it by hand",
         )
     return HarnessChange(names=[name], config_path=path)
 

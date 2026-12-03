@@ -122,8 +122,9 @@ class Controller:
                 raise LlmctlError(f"{label} not found: {path}", code=code)
         if self.session.exists():
             raise LlmctlError(
-                "a server is already running. Use 'llmctl restart' or 'llmctl stop'.",
+                "a server is already running",
                 code=ErrorCode.ALREADY_RUNNING,
+                hint="use 'llmctl restart' or 'llmctl stop'",
             )
         if server.probe(plan.url) is not None:
             raise LlmctlError(

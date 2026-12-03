@@ -44,14 +44,16 @@ def run(
     if record is not None:
         if record.plan.model != name:
             raise LlmctlError(
-                f"'{record.plan.model}' is running; stop it first or benchmark that model",
+                f"'{record.plan.model}' is running",
                 code=ErrorCode.MODEL_RUNNING,
+                hint="stop it first or benchmark that model",
             )
         plan = record.plan
         if server.probe(plan.url) is None:
             raise LlmctlError(
-                f"'{name}' is still loading; try again once it is running",
+                f"'{name}' is still loading",
                 code=ErrorCode.STILL_LOADING,
+                hint="try again once it is running",
             )
         result = bench.new_result(name, str(plan.file), plan.ctx)
     else:

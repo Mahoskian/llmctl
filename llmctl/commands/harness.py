@@ -38,8 +38,9 @@ def env(*, host: str | None = None, port: int | None = None) -> HarnessEnv:
     status = Controller(config.load()).status(host=host, port=port)
     if status.state == "stopped":
         raise LlmctlError(
-            f"no server is running at {status.url}; start one with 'llmctl start'",
+            f"no server is running at {status.url}",
             code=ErrorCode.NOT_RUNNING,
+            hint="start one with 'llmctl start'",
         )
     model = server.model_id(status.url) or status.model or "local"
     base = f"{status.url}/v1"

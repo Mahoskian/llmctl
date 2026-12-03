@@ -112,3 +112,19 @@ def test_the_error_line_shows_the_hint_as_written(capsys):
         console.fail(error)
     assert exit_info.value.code == 5
     assert capsys.readouterr().err == "error: no [models.x] block; fix [it]\n"
+
+
+def test_what_to_do_next_is_the_hint_not_the_message(monkeypatch, capsys):
+    with pytest.raises(LlmctlError) as info:
+        jobs.result("nope")
+    assert (info.value.message, info.value.hint) == (
+        "unknown job 'nope'",
+        "see 'llmctl harness jobs'",
+    )
+    harnesses.add("mine", ["x"])
+    monkeypatch.setattr("sys.argv", ["llmctl", "harness", "add", "mine", "x"])
+    with pytest.raises(SystemExit) as exit_info:
+        cli.main()
+    assert exit_info.value.code == 4
+    err = capsys.readouterr().err
+    assert err == "error: a harness named 'mine' is already in the config; remove it first\n"

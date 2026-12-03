@@ -223,7 +223,9 @@ def result(job_id: str) -> AskResult:
     job = load(job_id)
     if job is None:
         raise LlmctlError(
-            f"unknown job '{job_id}' (see 'llmctl harness jobs')", code=ErrorCode.JOB_NOT_FOUND
+            f"unknown job '{job_id}'",
+            code=ErrorCode.JOB_NOT_FOUND,
+            hint="see 'llmctl harness jobs'",
         )
     folder = _dir(job_id)
     out = AskResult(
@@ -304,7 +306,9 @@ def cancel(job_id: str) -> AskResult:
     job = load(job_id)
     if job is None:
         raise LlmctlError(
-            f"unknown job '{job_id}' (see 'llmctl harness jobs')", code=ErrorCode.JOB_NOT_FOUND
+            f"unknown job '{job_id}'",
+            code=ErrorCode.JOB_NOT_FOUND,
+            hint="see 'llmctl harness jobs'",
         )
     if job.tmux_session:
         TmuxSession(name=job.tmux_session).kill()
