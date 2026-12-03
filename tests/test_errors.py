@@ -49,6 +49,34 @@ def test_codes_are_unique_and_each_has_an_error_class():
     assert usage == {ErrorCode.INVALID_ARGUMENT, ErrorCode.UNSUPPORTED}
 
 
+# Each code's class, written out again so moving a code to another class fails a test.
+EXPECTED_CLASS = {
+    "start_failed": 1,
+    "request_failed": 1,
+    "invalid_argument": 2,
+    "unsupported": 2,
+    "model_not_found": 3,
+    "harness_not_found": 3,
+    "job_not_found": 3,
+    "file_not_found": 3,
+    "already_running": 4,
+    "not_running": 4,
+    "still_loading": 4,
+    "model_running": 4,
+    "port_in_use": 4,
+    "already_exists": 4,
+    "no_conversation": 4,
+    "server_not_found": 5,
+    "command_not_found": 5,
+    "tmux_failed": 5,
+    "bad_config": 5,
+}
+
+
+def test_each_code_is_in_its_class():
+    assert {code.value: int(code.exit_code) for code in ErrorCode} == EXPECTED_CLASS
+
+
 def test_the_error_survives_pickle_and_copy():
     # A program calling llmctl from a process pool gets the error back through pickle.
     error = LlmctlError("no", code=ErrorCode.JOB_NOT_FOUND, hint="look elsewhere")
@@ -225,6 +253,30 @@ def test_a_tmux_failure_that_is_not_a_race_is_tmux_failed(fake, monkeypatch, cap
 def test_a_server_already_running_exits_4(fake, monkeypatch, capsys):
     start.run("good", wait=False)
     _assert_fails(["start", "good", "--no-wait"], "already_running", 4, monkeypatch, capsys)
+
+
+@needs_tmux
+def test_a_missing_harness_program_is_an_environment_error(fake, monkeypatch, capsys):
+    start.run("good", timeout=20)
+    argv = ["harness", "run", "--no-tmux", "--", "no-such-program-xyz"]
+    _assert_fails(argv, "command_not_found", 5, monkeypatch, capsys)
+
+
+@needs_tmux
+def test_resuming_a_job_with_no_conversation_is_a_state_error(fake, tmp_path, monkeypatch):
+    start.run("good", timeout=20)
+    folder = jobs.jobs_dir() / "abc123"
+    folder.mkdir(parents=True)
+    job = jobs.Job(
+        id="abc123",
+        harness="agent",
+        prompt="hi",
+        cwd=str(tmp_path),
+        command=["x"],
+        started_at="2026-12-03T00:00:00Z",
+    )
+    (folder / "job.json").write_text(job.model_dump_json())
+    assert _code(lambda: harness.ask("agent", "again", resume="abc123")) == "no_conversation"
 
 
 def test_the_error_line_shows_the_hint_as_written(capsys):
