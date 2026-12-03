@@ -398,6 +398,10 @@ def prune(older_than: timedelta) -> JobPrune:
             continue
         if current.state == "running" or current.started_at >= before:
             continue
+        if current.state == "lost" and not TmuxSession.available():
+            job = load(job_id)
+            if job is None or job.tmux_session:
+                continue  # without tmux a detached job still running reads as lost
         try:
             shutil.rmtree(_dir(job_id))
         except OSError:

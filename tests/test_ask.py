@@ -341,6 +341,15 @@ def test_a_summary_points_at_the_output_where_the_state_dir_is_now(served, tmp_p
     assert again.model_copy(update={"output_path": first.output_path}) == first
 
 
+def test_prune_without_tmux_keeps_detached_tasks_it_cannot_see(tmp_path, monkeypatch):
+    _job_folder("detrun", days_ago=40, tmux_session="llmctl-job-detrun")  # maybe running
+    _job_folder("detdone", days_ago=40, tmux_session="llmctl-job-detdone", exit_code=0)
+    _job_folder("forelost", days_ago=40)  # a foreground run holds no lock: it was killed
+    monkeypatch.setenv("PATH", str(tmp_path / "no-tmux-here"))  # a cron job's PATH, say
+    assert harness.job_prune().removed == ["detdone", "forelost"]
+    assert [p.name for p in jobs.jobs_dir().iterdir()] == ["detrun"]
+
+
 def test_prune_removes_old_finished_tasks_and_keeps_running_and_recent_ones(served):
     session = config.load().session  # the stand-in server's session, which is up
     _job_folder("olddone", days_ago=40, exit_code=0)
