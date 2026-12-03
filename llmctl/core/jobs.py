@@ -407,19 +407,35 @@ def listing(limit: int = 20) -> JobList:
     return JobList(jobs=found[:limit])
 
 
-def _stopped(job_id: str) -> bool:
+def _boot_time() -> datetime | None:
+    """When the machine last booted, or None where that cannot be read (not Linux)."""
+    try:
+        with open("/proc/stat") as stat:
+            for line in stat:
+                if line.startswith("btime "):
+                    return datetime.fromtimestamp(int(line.split()[1]), UTC)
+    except (OSError, ValueError):
+        pass
+    return None
+
+
+def _stopped(job_id: str, started: datetime) -> bool:
     """True if a job read as lost has surely stopped, so prune may remove it.
 
     A detached job also reads as lost when this process's tmux client asks
     another server than the one holding its session (another socket, a private
     /tmp, no tmux on PATH). Only that same server answering without the session
-    shows the job has stopped; otherwise it is kept.
+    shows the job has stopped, or the job having started before the machine
+    last booted; otherwise it is kept.
     """
     job = load(job_id)
     if job is None:
         return False
     if not job.tmux_session:
         return True  # a foreground job: it holds no lock, so nothing of it runs
+    boot = _boot_time()
+    if boot is not None and started < boot:
+        return True  # nothing outlives a reboot
     return job.tmux_server is not None and TmuxSession(name=job.tmux_session).missing_from(
         job.tmux_server
     )
@@ -442,7 +458,7 @@ def prune(older_than: timedelta) -> JobPrune:
                 continue
         except (ValueError, OverflowError):
             continue  # a start time out of range (hand-written): kept rather than guessed
-        if current.state == "lost" and not _stopped(job_id):
+        if current.state == "lost" and not _stopped(job_id, started):
             continue
         try:
             shutil.rmtree(_dir(job_id))

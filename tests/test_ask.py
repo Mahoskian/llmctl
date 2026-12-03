@@ -27,6 +27,13 @@ from llmctl.ui import views
 
 pytestmark = pytest.mark.skipif(shutil.which("tmux") is None, reason="tmux is not installed")
 runner = CliRunner()
+real_boot_time = jobs._boot_time
+
+
+@pytest.fixture(autouse=True)
+def booted_long_ago(monkeypatch):
+    """A machine up since long before any job here, so no job reads as over by a reboot."""
+    monkeypatch.setattr(jobs, "_boot_time", lambda: datetime.now(UTC) - timedelta(days=1000))
 
 
 def _job_folder(
@@ -449,6 +456,27 @@ def test_prune_keeps_a_detached_task_when_a_new_tmux_server_took_its_socket_path
         _private_tmux(sock, "kill-server")
         with contextlib.suppress(ProcessLookupError, ValueError):
             os.kill(int(first), signal.SIGTERM)  # the job's server, now out of reach
+
+
+def test_prune_takes_a_detached_task_started_before_the_last_boot_as_over(tmp_path, monkeypatch):
+    hidden = TmuxServer(socket=str(tmp_path / "hidden.sock"), pid=1, started=1)
+    _job_folder("before", days_ago=40, tmux_session="llmctl-job-before", tmux_server=hidden)
+    _job_folder("noserver", days_ago=40, tmux_session="llmctl-job-noserver")  # made before
+    _job_folder("after", days_ago=20, tmux_session="llmctl-job-after", tmux_server=hidden)
+    _job_folder("newdone", days_ago=10, exit_code=0)
+
+    monkeypatch.setattr(jobs, "_boot_time", lambda: None)  # not known (not Linux): no proof
+    assert harness.job_prune(days=1).removed == ["newdone"]
+    monkeypatch.setattr(jobs, "_boot_time", lambda: datetime.now(UTC) - timedelta(days=30))
+    assert harness.job_prune(days=1).removed == ["before", "noserver"]
+    assert [p.name for p in jobs.jobs_dir().iterdir()] == ["after"]
+
+
+@pytest.mark.skipif(not Path("/proc/uptime").exists(), reason="reads Linux's /proc")
+def test_boot_time_is_now_less_the_uptime():
+    uptime = float(Path("/proc/uptime").read_text().split()[0])
+    expected = datetime.now(UTC) - timedelta(seconds=uptime)
+    assert abs(real_boot_time() - expected) < timedelta(seconds=5)
 
 
 def test_prune_keeps_a_task_whose_start_time_it_cannot_read_and_prunes_the_rest():
