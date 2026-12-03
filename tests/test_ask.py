@@ -279,11 +279,19 @@ def _wait_until(condition, timeout: float = 10) -> None:
 
 
 def test_a_foreground_task_outlives_the_llmctl_that_started_it(tmp_path):
-    go = tmp_path / "go"
-    wait = ["sh", "-c", 'while [ ! -e "$0" ]; do sleep 0.05; done; echo finished', str(go)]
+    go, started = tmp_path / "go", tmp_path / "started"
+    wait = [
+        "sh",
+        "-c",
+        ': >"$1"; while [ ! -e "$0" ]; do sleep 0.05; done; echo finished',
+        str(go),
+        str(started),
+    ]
     llmctl = subprocess.Popen([sys.executable, "-c", RUN_IN_ANOTHER_LLMCTL, str(tmp_path), *wait])
     try:
-        _wait_until(lambda: (jobs.jobs_dir() / "killed" / "job.json").exists())
+        # Its harness running, not only its job.json saved: killed before it starts the
+        # harness, llmctl leaves a job that is truly lost.
+        _wait_until(started.exists)
         llmctl.kill()  # SIGKILL: no chance to clean up, and no core dump
         llmctl.wait()
         assert jobs.result("killed").state == "running"  # the harness still runs
@@ -292,6 +300,29 @@ def test_a_foreground_task_outlives_the_llmctl_that_started_it(tmp_path):
     _wait_until(lambda: jobs.result("killed").state != "running")
     assert (jobs.result("killed").state, jobs.result("killed").answer) == ("done", "finished")
     assert (jobs.jobs_dir() / "killed" / "summary.json").exists()
+
+
+def test_a_foreground_task_saved_but_not_yet_started_reads_running(tmp_path, monkeypatch):
+    # Its lock is taken before its job.json is saved, so no reader finds it lost then.
+    job = jobs.Job(
+        id="starting",
+        harness="agent",
+        prompt="wait",
+        cwd=str(tmp_path),
+        command=["true"],
+        started_at=datetime.now(UTC) - timedelta(days=1),
+    )
+    seen = []
+    real_save = jobs._save
+
+    def save_then_read(saved):
+        real_save(saved)
+        seen.append((jobs.result("starting").state, jobs.prune(timedelta(0)).removed))
+
+    monkeypatch.setattr(jobs, "_save", save_then_read)
+    settings = HarnessEnv(url="http://127.0.0.1:1/v1", model="m", variables={})
+    assert jobs.run(job, settings).state == "failed"  # `true` gives no answer
+    assert seen == [("running", [])]
 
 
 def test_a_process_the_harness_leaves_behind_does_not_keep_the_task_running(tmp_path):
