@@ -308,6 +308,36 @@ def test_a_task_that_ends_while_it_is_read_is_not_summarised_from_half_its_outpu
     assert (folder / "summary.json").exists()
 
 
+@pytest.mark.parametrize("detached", [True, False], ids=["tmux", "lock"])
+@pytest.mark.parametrize("ends_at", [1, 2, 3])
+def test_a_task_that_ends_normally_while_it_is_read_is_never_read_as_lost(
+    monkeypatch, detached, ends_at
+):
+    # The task writes its exit code, then its session (or lock) goes: in a real run
+    # that can happen between any two steps of a read. Here it happens just before
+    # the reader's `ends_at`-th question whether the task still runs.
+    folder = _job_folder("ending", tmux_session="ending-session" if detached else None)
+    asked = 0
+
+    def still_running(*_):
+        nonlocal asked
+        asked += 1
+        if asked == ends_at:
+            (folder / "exit").write_text("0\n")
+        return asked < ends_at
+
+    if detached:
+        monkeypatch.setattr(TmuxSession, "exists", still_running)
+        monkeypatch.setattr(jobs, "_held", lambda _: False)
+    else:
+        monkeypatch.setattr(jobs, "_held", still_running)
+    seen = [harness.result("ending").state for _ in range(3)]
+    assert "lost" not in seen
+    assert seen[-1] == "done"
+    assert (folder / "summary.json").exists()
+    assert jobs.prune(timedelta(0)).removed == ["ending"]  # removed as done, not as lost
+
+
 def test_a_new_task_never_gets_the_id_of_an_earlier_one(served, monkeypatch):
     draws = iter(["aaaaaa", "aaaaaa", "bbbbbb"])  # the second task draws the first's id first
     real = jobs.secrets.token_hex

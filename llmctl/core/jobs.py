@@ -276,17 +276,6 @@ def _tail(path: Path, lines: int = 5) -> str:
         return ""
 
 
-def _over(job: Job) -> bool:
-    """True once nothing of `job` runs any more, so its output file is complete.
-
-    The exit code is written before tee has copied the last of the output, so
-    an exit code alone does not mean the output is all there yet.
-    """
-    if job.tmux_session and TmuxSession(name=job.tmux_session).exists():
-        return False
-    return not _held(job.id)
-
-
 class _Summary(BaseModel):
     version: int
     result: AskResult
@@ -345,18 +334,23 @@ def result(job_id: str) -> AskResult:
         started_at=job.started_at,
         output_path=folder / "out.jsonl",
     )
-    # Asked before the output is read: only then does it vouch for what is read.
-    over = _over(job)
+    # Whether anything of the job still runs is asked once, before its files are
+    # read. Its exit code is written before its session or lock goes, so a job
+    # already over here has its exit code there, or never wrote one; asked after
+    # the read, a job that ends normally in between would look killed. And the
+    # exit code comes before tee has copied the last of the output, so only a job
+    # over before the read has all of its output read.
+    session = TmuxSession(name=job.tmux_session) if job.tmux_session else None
+    in_tmux = session is not None and session.exists()
+    over = not in_tmux and not _held(job_id)
     try:
         out.exit_code = int((folder / "exit").read_text().strip())
     except (OSError, ValueError):
         out.exit_code = None
 
     if out.exit_code is None:
-        session = TmuxSession(name=job.tmux_session) if job.tmux_session else None
-        in_tmux = session is not None and session.exists()
-        if in_tmux or _held(job_id):
-            out.tmux_session = session.name if in_tmux else None
+        if not over:
+            out.tmux_session = job.tmux_session if in_tmux else None
             events = _events(out.output_path)
             said = [text for e in events if e.get("type") == "assistant" and (text := _text(e))]
             out.detail = f"{len(events)} events so far" + (
