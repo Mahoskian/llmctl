@@ -56,7 +56,7 @@ llmctl harness ask qwen "fix the bug in calc.py"   # one task, headless; prints 
 llmctl harness ask qwen -r <job> "now add a test"  # continue that conversation
 llmctl harness ask qwen -d "long task"             # detached; returns a job id
 llmctl harness result <job> --wait                 # its state and answer
-llmctl harness ask qwen --stream "long task"       # each event as a JSON line, the result last
+llmctl harness ask qwen --stream "long task"       # the job, each event, the result: JSON lines
 llmctl harness result <job> --follow               # the same for a task already started
 llmctl harness jobs                                # recent tasks
 llmctl harness jobs prune                          # remove finished tasks over 30 days old
@@ -71,8 +71,9 @@ eval "$(llmctl harness env)"      # or just the variables: OPENAI_BASE_URL etc.
 
 ## Scripting
 
-Every command takes `--json`, and every command is also a plain function that
-returns a pydantic model:
+Every command but `attach` takes `--json` and prints its result as one JSON document
+on stdout (`harness run` with `-d` only; `logs -f` hands over to `tail`). Each is
+also a plain function that returns that result as a pydantic model:
 
 ```python
 from llmctl.commands import start, status
@@ -81,34 +82,79 @@ result = start.run("qwen", ctx=32768)  # StartResult
 status.run().state  # "running"
 ```
 
-Under `--json` a failure prints `{"error": {"code": ..., "message": ..., "hint": ...}}`
-on stdout in place of the result, and the one-line error on stderr as usual. The
-code is stable, and the exit code is that of its class (see `llmctl/core/errors.py`).
-A command whose result itself reports the failure (a server that did not start, a
-harness job that failed, a tool check that did not pass, `status` with no server up)
-prints that result and exits 1, with no error document.
+**Errors.** Under `--json` a failure prints an error document on stdout in place of
+the result, and its one-line message on stderr as usual. The `code` is stable and
+decides the exit code:
 
-`llmctl schema` prints one JSON document that describes all of this: for each
-command (`"model list"`), the JSON schema of what it prints under `--json`, or null
-for one with no `--json` (`attach`); the schema of the error document; the exit code
-of each error code; and what each exit code means. Each schema names the draft it
-follows (2020-12) in its `$schema` key. `llmctl --version` prints the
-version, which the document also holds.
+```sh
+$ llmctl harness result nosuch --json 2>/dev/null; echo $?
+{
+  "error": {
+    "code": "job_not_found",
+    "message": "unknown job 'nosuch'",
+    "hint": "see 'llmctl harness jobs'"
+  }
+}
+3
+```
 
-`harness ask --stream` and `harness result --follow` print JSON lines instead of
-one document, with or without `--json`: first `{"job": "<id>"}`, the job to
-cancel or follow again; then `{"event": {...}}` for each event of the harness's
-output as it is written (as the harness printed it, or
-`{"type": "text", "text": <line>}` for a text harness), then `{"result": {...}}`
-once the task is over. A failure ends the stream with the error document on one
-line. `--follow` starts from the first event, so it can be run at any time. If
-the reader of `ask --stream` goes away (`| head -n 1`), the task is stopped with
-all it started, as Ctrl-C, `kill` or a closed terminal (unless under `nohup`)
-stops it; with `--detach`, `--stream` starts the task in tmux and follows it,
-and stopping the stream leaves the task running. A task streamed in the
-foreground has no terminal: a program in it that prompts there (ssh, sudo)
-fails at once instead of waiting. The schema document lists these under
-`streams`: each command's option and the schema of a line.
+A command whose result reports the failure itself (a server that did not start, a
+failed harness job, a tool check that did not pass, `status` with no server up)
+prints that result and exits 1, with no error document. A bad option or argument
+exits 2 with typer's usage message and no error document.
+
+| Exit | Meaning | Error codes |
+| --- | --- | --- |
+| 1 | the operation ran and failed | `start_failed`, `request_failed` |
+| 2 | usage: it never ran; a bad option or argument (typer's own errors), a bad value, or something the harness cannot do | `invalid_argument`, `unsupported` |
+| 3 | not found: a model, harness, job or file | `model_not_found`, `harness_not_found`, `job_not_found`, `file_not_found` |
+| 4 | wrong state: something is already running, or nothing is | `already_running`, `not_running`, `still_loading`, `model_running`, `port_in_use`, `already_exists`, `no_conversation` |
+| 5 | environment or config: tmux, llama-server, a program or the config file | `server_not_found`, `command_not_found`, `tmux_failed`, `bad_config` |
+
+**`llmctl schema`** prints all of this as one JSON document: `commands`, the JSON
+schema of each command's `--json` output (null for `attach`); `streams`, below;
+`error`, the schema of the error document; `error_codes`, each code's exit code;
+`exit_codes`, the table above; and `version`, which `llmctl --version` also prints.
+Each schema names its draft (2020-12) in `$schema`.
+
+```sh
+$ llmctl schema | jq '.error_codes.job_not_found'
+3
+```
+
+**Streams.** `harness ask --stream` and `harness result --follow` print JSON lines,
+with or without `--json`: first `{"job": "<id>"}`, the job to follow (or with `-d`,
+to cancel); then `{"event": {...}}` per event as the harness writes it (a text
+harness's lines as `{"type": "text", "text": <line>}`); last, once the task is over,
+`{"result": {...}}` as `--json` prints it. A failure ends the stream with the error
+document on one line.
+
+```sh
+$ llmctl harness ask qwen --stream "add a test for calc.py"
+{"job":"4dafed"}
+{"event":{"type":"system","subtype":"init","session_id":"91f12eda-..."}}
+{"event":{"type":"assistant","message":{"content":[{"type":"text","text":"working"}]}}}
+{"event":{"type":"result","subtype":"success","is_error":false,...}}
+{"result":{"job":"4dafed","harness":"qwen","state":"done","ok":true,...}}
+```
+
+`--follow` starts from the first event, even on a task started earlier or over:
+
+```sh
+$ job=$(llmctl harness ask qwen -d "add a test for calc.py" --json | jq -r .job)
+$ llmctl harness result "$job" --follow | jq -c '.job // .event.type // .result.state'
+"96ac7b"
+"system"
+"assistant"
+"result"
+"done"
+```
+
+`ask --stream` runs the task in the foreground: when its reader goes away
+(`| head -n 1`), or on Ctrl-C, `kill` or a closed terminal (unless under `nohup`),
+the task is stopped with all it started. The task has no terminal, so a program in
+it that prompts (ssh, sudo) fails at once. With `-d`, `--stream` starts the task in
+tmux and follows it, and stopping the stream leaves the task running.
 
 ## Configuration
 
