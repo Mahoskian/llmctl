@@ -1,0 +1,125 @@
+# Backlog
+
+Findings logged while the machine-contract epic (#2) ran. Each was found by a
+review, judged outside the task at hand, and left unfixed. None has an issue yet.
+Unless marked "new", the behaviour predates the epic.
+
+## 1. Job control gaps
+
+Fits the runtime epic (#4).
+
+- `harness cancel` on a foreground job prints state `running`, exits 0 and stops
+  nothing: `jobs.cancel` only kills a tmux session, and a foreground job has none.
+  This also applies to a job named by the first line of `ask --stream`.
+- A detached job read between its record being saved and its tmux session existing
+  reads `lost` once; the next read says `running`. `prune` keeps it.
+- SIGTERM sent to the llmctl process alone leaves a plain foreground harness
+  running. (A streamed run is stopped; new.)
+- A second Ctrl-C during the two-second grace period of a streamed run leaves a
+  harness that ignores SIGTERM running. (new)
+- A child the harness starts in its own session escapes the stop of a streamed run.
+- A job whose shell was killed (no exit code), in a session kept up by
+  `remain-on-exit` or another window, reads `lost`, and `prune` keeps it until the
+  session goes.
+- A session kept up by `remain-on-exit` stays in tmux after its job is pruned:
+  `prune` never touches tmux.
+- A job's tmux session renamed by hand reads as stopped and is pruned while it runs.
+- A job's window or pane moved into another session reads `lost` while it runs. (new)
+- `harness result`, `jobs` and `cancel` ask the current client's tmux server, so a
+  running detached job reads `lost` from a client on another server.
+- A plain-text harness read after its exit code is written but before all its text
+  is copied reads `done` with the text so far (not saved as a summary).
+- Two `harness ask` started at the same moment can miss each other's busy-server
+  warning; a foreground ask shows its warning only when it finishes. (new)
+- `--host localhost` and `--host 127.0.0.1` against a server llmctl did not start
+  do not see each other's jobs: the URLs are compared as text. (new)
+- A stream that fails before the job exists has no `{"job": ...}` line. (new)
+
+## 2. Robust output parsing
+
+- A running job whose stream-json output holds an assistant message that is not an
+  object makes `result()` raise `AttributeError` (`core/jobs.py`, `_text`/`finish`),
+  which breaks `harness result` and `harness jobs`.
+- A raw U+2028 inside an event splits it in two (`splitlines` in `_events`), so the
+  stream and the result can disagree.
+- A deeply nested line raises an uncaught `RecursionError` from `json.loads`.
+- A very large text answer is copied whole into `summary.json` and into every
+  `harness jobs --json` listing (202 MB printed for a 200 MB answer). Cap the size,
+  or leave answers out of listings. (new)
+- A text answer whose lines end in a bare carriage return prints on one line in the
+  human view; `--json` is right. (new)
+- A prompt or folder name that is not UTF-8 crashes with a traceback in `jobs._save`.
+- A harness with no session support still prints a "continue with `-r <job>`" hint,
+  and that command fails (`ui/views.py`).
+- The first line of `show_ask` prints the harness name without escaping rich markup.
+- `harness jobs` raises `TypeError` when job start times with and without a time
+  zone are mixed.
+- Each `ask` reads every job folder for the busy-server check (0.24 s with 150 lost
+  detached jobs); following a detached job runs `tmux list-panes` every 0.25 s. (new)
+
+## 3. `--json` on awkward stdout and stderr
+
+- With stdout closed, full or a broken pipe, a failing command under `--json` ends
+  in a traceback or exit 120 where it exits 3 without `--json`.
+- With a non-UTF-8 stdout (`LC_ALL=C`), any `--json` output holding a non-ASCII
+  character ends in a `UnicodeEncodeError` traceback. Writing JSON ASCII-only would
+  close it for results and errors alike.
+- `--json` uses that hand the terminal over (`logs -f`, `harness run` without `-d`)
+  print no document; `logs -f` silently ignores `--json`.
+- `attach` has no `--json`.
+- The one-line error on stderr wraps at 80 columns when stderr is not a terminal,
+  and at the terminal width for a long path (`ui/console.fail`).
+- The "bad config file" error can run over several lines, and `cli.main` labels any
+  stray pydantic `ValidationError` as a bad config file, also when it did not come
+  from the config.
+
+## 4. Config and start-up hardening
+
+- Two `llmctl start` at the same moment race between the session check and its
+  creation, and the loser renames the winner's `server.log` (`controller.py`).
+- Writes to the config are uncoded: a read-only `config.toml` makes `harness add`
+  end in a `PermissionError` traceback.
+- `harness add` with a non-UTF-8 argument writes a value that breaks `config.toml`.
+- A non-string `output` value for a harness fails the whole config load with a
+  multi-line pydantic error, as every other typed field does.
+- tmux renames a session name containing a dot or a colon, so `exists()` never finds
+  it and a second start misreports.
+- A server whose `/health` answers a JSON list crashes `status` with
+  `AttributeError`; `/props` very deeply nested or cut short ends in a traceback
+  (`server._get`).
+- With no server running, `harness run` and `ask` exit 4 even when the harness is
+  unknown or its program is missing, because the server is checked first.
+- `status` exits 1 when nothing runs.
+- `job.json` stores the raw machine id, which machine-id(5) says to hash. `prune`
+  inside a container sharing the host's machine id and state folder would prune a
+  running host job. (new)
+- The busy-server warning assumes nothing about slots for a server llmctl did not
+  start; reading the slot count from the server would make it exact. (new)
+
+## 5. Test hygiene
+
+- `tests/test_features.py` sets `TMUX=/tmp/x,1,0`, so one test starts a real tmux
+  server on the socket `/tmp/x` with a `sleep 60` session after every suite run.
+- With `FORCE_COLOR=1` set, 29 tests fail: llmctl's own consoles in
+  `ui/console.py`, created at import, colour the error line and the root help.
+- `COLUMNS=30` makes `test_cli_jobs_prune` fail by wrapping.
+- The `plain_typer_output` fixture patches `typer.rich_utils.FORCE_TERMINAL`, which
+  typer does not document; a rename makes every test error.
+- Two suites running at once on the default tmux server once left a test session
+  and its stand-in server behind; not reproduced.
+- The plain-run test cannot tell stdin left alone from stdin on `/dev/null`, because
+  pytest's own stdin is `/dev/null`.
+- The source-tree import test fails when the caller sets `PYTHONPATH` to the venv's
+  site-packages; run it with `-I -S`.
+- The README examples' outputs and the `llmctl schema` key list are not pinned by a
+  test.
+
+## 6. Small doc fixes
+
+- The module docstring of `llmctl/cli.py` still says every command takes `--json`.
+- The `StreamJob` docstring in `core/models.py` still says its job can be cancelled.
+
+## Repo settings
+
+- `main` has no branch protection. Requiring the `checks` workflow would stop a
+  merge on a failed run (as happened once with #17).
