@@ -84,6 +84,12 @@ A command whose result itself reports the failure (a server that did not start, 
 harness job that failed, a tool check that did not pass, `status` with no server up)
 prints that result and exits 1, with no error document.
 
+`llmctl schema` prints one JSON document that describes all of this: for each
+command (`"model list"`), the JSON schema of what it prints under `--json`, or null
+for one with no `--json` (`attach`); the schema of the error document; the exit code
+of each error code; and what each exit code means. `llmctl --version` prints the
+version, which the document also holds.
+
 ## Configuration
 
 | What | Where |
