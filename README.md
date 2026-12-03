@@ -98,8 +98,10 @@ uv run ruff format --check .
 uv run pytest -q
 ```
 
-CI runs the same checks on every pull request and on pushes to `main`. The tests
-need `tmux`.
+CI runs the same checks on every pull request and on pushes to `main`, with
+`uv sync --locked`, which fails when `uv.lock` no longer matches `pyproject.toml`.
+The tests that launch the stand-in server skip when `tmux` is not installed; CI
+installs it so they run.
 
 Layout: `commands/` holds one function per verb plus a thin typer wrapper,
 `core/` holds the logic and never prints, `ui/` renders results for people.
