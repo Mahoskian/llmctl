@@ -3,14 +3,22 @@
 from __future__ import annotations
 
 import json
+import os
+import shlex
 import shutil
+import signal
+import subprocess
+import sys
+import time
 
 import pytest
 from typer.testing import CliRunner
 
 from llmctl.cli import app
 from llmctl.commands import attach, logs, restart, start, status, stop
+from llmctl.core import config
 from llmctl.core.models import LlmctlError, StartResult
+from llmctl.core.tmux import WINDOW, TmuxSession
 
 pytestmark = pytest.mark.skipif(shutil.which("tmux") is None, reason="tmux is not installed")
 runner = CliRunner()
@@ -39,6 +47,130 @@ def test_start_status_stop(fake):
     assert (stopped.was_running, stopped.forced, stopped.model) == (True, False, "good")
     assert status.run().state == "stopped"
     assert stop.run().was_running is False
+
+
+def test_stop_is_graceful_while_the_pane_is_in_copy_mode(fake):
+    # Someone attached and scrolled back: a Ctrl-C pressed in the pane only leaves copy mode.
+    start.run("good", timeout=20)
+    window = f"={config.load().session}:{WINDOW}"
+    subprocess.run(["tmux", "copy-mode", "-t", window], check=True)
+    in_mode = ["tmux", "display-message", "-p", "-t", window, "#{pane_in_mode}"]
+    assert subprocess.run(in_mode, capture_output=True, text=True).stdout.strip() == "1"
+
+    stopped = stop.run(timeout=10)
+    assert (stopped.was_running, stopped.forced) == (True, False)
+    assert status.run().state == "stopped"
+
+
+def _until(condition, seconds: float = 10) -> bool:
+    began = time.monotonic()
+    while not condition() and time.monotonic() - began < seconds:
+        time.sleep(0.05)
+    return condition()
+
+
+def test_stop_kills_a_server_that_ignores_the_interrupt(fake):
+    start.run("deaf", timeout=20)
+    stopped = stop.run(timeout=1)
+    assert (stopped.was_running, stopped.forced) == (True, True)
+    # Killing the session does not wait for the server to exit, and with no session
+    # status asks the port, which the dying server can still answer for a moment.
+    assert _until(lambda: status.run().state == "stopped")
+
+
+def test_interrupt_reaches_a_program_run_under_a_shell(fake, tmp_path):
+    ready, interrupted = tmp_path / "ready", tmp_path / "interrupted"
+    program = (
+        "import pathlib, time\n"
+        f"pathlib.Path({str(ready)!r}).touch()\n"
+        "try:\n"
+        "    time.sleep(30)\n"
+        "except KeyboardInterrupt:\n"
+        f"    pathlib.Path({str(interrupted)!r}).touch()\n"
+    )
+    session = TmuxSession(name=f"{config.load().session}-shell")
+    # One argument, so tmux runs it with a shell, which stays to run `true` after it.
+    session.create([f"{shlex.quote(sys.executable)} -c {shlex.quote(program)}; true"])
+    began = time.monotonic()
+    while not ready.exists() and time.monotonic() - began < 10:
+        time.sleep(0.05)
+    assert ready.exists()
+
+    assert session.interrupt()
+    while session.exists() and time.monotonic() - began < 10:
+        time.sleep(0.05)
+    assert interrupted.exists()
+    assert not session.exists()
+
+
+def test_interrupt_takes_the_oldest_pane_by_number_not_by_text(monkeypatch):
+    # Pane ids count up across the whole tmux server, so %100 is younger than %99.
+    listed = subprocess.CompletedProcess([], 0, stdout="%100 222 0\n%99 111 0\n", stderr="")
+    monkeypatch.setattr(TmuxSession, "_run", lambda self, *args: listed)
+    signalled = []
+    monkeypatch.setattr(os, "killpg", lambda group, sig: signalled.append((group, sig)))
+
+    assert TmuxSession(name="unused").interrupt()
+    assert signalled == [(111, signal.SIGINT)]
+
+
+def test_interrupt_leaves_a_pane_alone_once_its_program_exited(fake, tmp_path):
+    # Under remain-on-exit the dead pane keeps its pid, which may name another process's
+    # group by now. Here a child the program left behind keeps that group alive.
+    ready, go, child = tmp_path / "ready", tmp_path / "go", tmp_path / "child"
+    orphan = (
+        "import os, signal, time\n"
+        "signal.signal(signal.SIGHUP, signal.SIG_IGN)\n"
+        "signal.signal(signal.SIGINT, signal.SIG_IGN)\n"
+        f"open({str(child)!r}, 'w').write(str(os.getpid()))\n"
+        "time.sleep(30)\n"
+    )
+    program = (
+        "import pathlib, subprocess, sys, time\n"
+        f"pathlib.Path({str(ready)!r}).touch()\n"
+        f"while not pathlib.Path({str(go)!r}).exists():\n"
+        "    time.sleep(0.05)\n"
+        f"subprocess.Popen([sys.executable, '-c', {orphan!r}])\n"
+        f"while not pathlib.Path({str(child)!r}).exists():\n"
+        "    time.sleep(0.05)\n"
+    )
+    session = TmuxSession(name=f"{config.load().session}-dead")
+    session.create([sys.executable, "-c", program])
+    window = f"={session.name}:{WINDOW}"
+    assert _until(ready.exists)
+    subprocess.run(["tmux", "set-option", "-w", "-t", window, "remain-on-exit", "on"], check=True)
+    go.touch()
+    dead = ["tmux", "display-message", "-p", "-t", window, "#{pane_dead}"]
+    try:
+        assert _until(lambda: child.exists() and child.read_text() != "")
+        assert _until(
+            lambda: subprocess.run(dead, capture_output=True, text=True).stdout.strip() == "1"
+        )
+        assert session.interrupt() is False
+    finally:
+        if child.exists() and child.read_text():
+            os.kill(int(child.read_text()), signal.SIGKILL)
+
+
+def test_interrupt_signals_the_server_pane_when_another_is_split_in_before_it(fake, tmp_path):
+    ready, interrupted = tmp_path / "ready", tmp_path / "interrupted"
+    program = (
+        "import pathlib, time\n"
+        f"pathlib.Path({str(ready)!r}).touch()\n"
+        "try:\n"
+        "    time.sleep(30)\n"
+        "except KeyboardInterrupt:\n"
+        f"    pathlib.Path({str(interrupted)!r}).touch()\n"
+    )
+    session = TmuxSession(name=f"{config.load().session}-split")
+    session.create([sys.executable, "-c", program])
+    assert _until(ready.exists)
+    # -b puts the new pane first in the window, ahead of the server's.
+    split = ["tmux", "split-window", "-b", "-d", "-t", f"={session.name}:{WINDOW}", "sleep 30"]
+    subprocess.run(split, check=True)
+
+    assert session.interrupt()
+    assert _until(interrupted.exists)
 
 
 def test_start_refuses_when_already_running(fake):

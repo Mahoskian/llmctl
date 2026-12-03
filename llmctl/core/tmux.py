@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 import re
 import shutil
+import signal
 import subprocess
 from collections.abc import Sequence
 from typing import NoReturn
@@ -187,10 +188,38 @@ class TmuxSession(BaseModel):
             return None
 
     def interrupt(self) -> bool:
-        """Press Ctrl-C in the session: a graceful stop for llama-server."""
-        if not self.exists():
+        """Send SIGINT to the program in the session: a graceful stop for llama-server.
+
+        A Ctrl-C pressed in the pane would not always arrive: in copy mode (someone
+        attached and scrolled back) tmux takes the key itself. The signal goes to the
+        pane's process group, as Ctrl-C's does, so a shell tmux ran the command under
+        passes it on too: tmux starts each pane's process as a group of its own.
+        True if the signal was sent.
+        """
+        if not self.available():
             return False
-        return self._run("send-keys", "-t", f"={self.name}:{WINDOW}", "C-c").returncode == 0
+        listed = self._run(
+            "list-panes",
+            "-t",
+            f"={self.name}:{WINDOW}",
+            "-F",
+            "#{pane_id} #{pane_pid} #{pane_dead}",
+        )
+        try:
+            panes = [line.split() for line in listed.stdout.splitlines()]
+            # The window's first pane by age, not by position: tmux numbers panes in
+            # the order they were made, and one split in before it would come first.
+            _, pid, dead = min(panes, key=lambda pane: int(pane[0].removeprefix("%")))
+            group = int(pid)
+        except (IndexError, ValueError):  # no panes, or a line not as asked for
+            return False
+        if dead != "0":  # kept under remain-on-exit: its pid may be another process's now
+            return False
+        try:
+            os.killpg(group, signal.SIGINT)
+        except OSError:  # it exited since, or is not ours to signal
+            return False
+        return True
 
     def kill(self) -> bool:
         """True if a session was actually killed."""
