@@ -182,7 +182,8 @@ replies = {replies!r}
 failing = {failing!r}
 code = {code}
 for arg in sys.argv[1:]:
-    sys.stdout.write(replies.get(arg, ""))
+    # surrogateescape lets a reply carry a byte that is not UTF-8, as a real name can.
+    sys.stdout.buffer.write(replies.get(arg, "").encode("utf-8", "surrogateescape"))
     if arg in failing:
         code = 255
 sys.exit(code)
@@ -236,9 +237,12 @@ def test_gpu_info_reads_every_card(nvidia_smi):
     ]
 
 
-def test_gpu_info_leaves_out_a_total_it_cannot_read_whole(nvidia_smi):
+@pytest.mark.parametrize(
+    "second", ["[N/A], [N/A]", "[N/A], 24576", "9310, [N/A]"], ids=["both", "used", "total"]
+)
+def test_gpu_info_leaves_out_a_total_it_cannot_read_whole(nvidia_smi, second):
     replies = two_cards(4242)
-    replies[GPUS] = "NVIDIA GeForce RTX 4090, 20512, 24564\nNVIDIA GeForce RTX 3090, [N/A], [N/A]\n"
+    replies[GPUS] = f"NVIDIA GeForce RTX 4090, 20512, 24564\nNVIDIA GeForce RTX 3090, {second}\n"
     nvidia_smi(replies)
     assert gpu.info() is None
 
@@ -266,6 +270,13 @@ def test_gpu_info_leaves_out_what_it_read_when_the_process_query_fails(
 
         monkeypatch.setattr(gpu.subprocess, "run", slow_apps)
     assert gpu.info() is None
+
+
+def test_gpu_info_reads_a_process_name_that_is_not_utf8(nvidia_smi):
+    replies = two_cards(4242)
+    replies[APPS] = "4242, /opt/\udcffweird, 100\n"  # the byte 0xff
+    nvidia_smi(replies)
+    assert [(p.pid, p.name) for p in gpu.info().processes] == [(4242, "\ufffdweird")]
 
 
 @needs_tmux
