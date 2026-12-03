@@ -416,6 +416,16 @@ def test_cli_jobs_prune(served):
     out = runner.invoke(app, ["harness", "jobs", "prune"])
     assert out.exit_code == 0 and "Nothing to prune" in out.stdout
 
+    # The group's options apply to prune, or are refused; never silently dropped.
+    _job_folder("olddone", days_ago=40, exit_code=0)
+    out = runner.invoke(app, ["harness", "jobs", "--json", "prune"])
+    assert out.exit_code == 0, out.output
+    assert json.loads(out.stdout)["removed"] == ["olddone"]
+    _job_folder("oldkept", days_ago=40, exit_code=0)
+    out = runner.invoke(app, ["harness", "jobs", "-n", "3", "prune"])
+    assert out.exit_code == 2 and "'--limit'" in out.output
+    assert [p.name for p in jobs.jobs_dir().iterdir()] == ["oldkept"]  # nothing was pruned
+
     for days in ("0", "1000000", "99999999999"):
         out = runner.invoke(app, ["harness", "jobs", "prune", "--days", days, "--json"])
         assert out.exit_code == 2, out.output  # a usage error from typer, not a traceback

@@ -294,16 +294,26 @@ def result_command(
 @jobs_app.callback(invoke_without_command=True)
 def jobs_command(
     ctx: typer.Context,
-    limit: int = typer.Option(20, "--limit", "-n", help="How many to show."),
-    as_json: bool = typer.Option(False, "--json", help="Machine-readable output."),
+    limit: int | None = typer.Option(
+        None, "--limit", "-n", help="How many to show (default 20).", show_default=False
+    ),
+    as_json: bool = typer.Option(
+        False, "--json", help="Machine-readable output, of the listing or of prune."
+    ),
 ) -> None:
     """List recent tasks, newest first."""
     if ctx.invoked_subcommand is None:
-        emit(job_list(limit), as_json, views.show_jobs)
+        emit(job_list(20 if limit is None else limit), as_json, views.show_jobs)
+    elif limit is not None:  # refused rather than ignored: prune takes no limit
+        raise typer.BadParameter(
+            f"it limits the listing; 'jobs {ctx.invoked_subcommand}' takes none",
+            param_hint="'--limit'",
+        )
 
 
 @jobs_app.command("prune")
 def jobs_prune_command(
+    ctx: typer.Context,
     days: int = typer.Option(
         30,
         "--days",
@@ -314,6 +324,7 @@ def jobs_prune_command(
     as_json: bool = typer.Option(False, "--json", help="Machine-readable output."),
 ) -> None:
     """Remove old finished tasks and their output; running ones are kept."""
+    as_json = as_json or ctx.parent.params["as_json"]  # `jobs --json prune` asks for it too
     emit(job_prune(days), as_json, views.show_job_prune)
 
 
