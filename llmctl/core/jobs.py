@@ -344,14 +344,18 @@ def result(job_id: str) -> AskResult:
     return out
 
 
+def _ids() -> list[str]:
+    """Every job that has a folder, in no particular order."""
+    try:
+        return [p.name for p in jobs_dir().iterdir() if (p / "job.json").exists()]
+    except OSError:
+        return []
+
+
 def listing(limit: int = 20) -> JobList:
     """The most recent jobs, newest first."""
     found = []
-    try:
-        ids = [p.name for p in jobs_dir().iterdir() if (p / "job.json").exists()]
-    except OSError:
-        ids = []
-    for job_id in ids:
+    for job_id in _ids():
         try:
             found.append(result(job_id))
         except LlmctlError:
