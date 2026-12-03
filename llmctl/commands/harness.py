@@ -1,6 +1,6 @@
 """`llmctl harness` -- agent harnesses pointed at the server.
 
-list, run, stop, ask, result, jobs, cancel, env, add, remove, prune.
+list, run, stop, ask, result, jobs (and jobs prune), cancel, env, add, remove, prune.
 """
 
 from __future__ import annotations
@@ -8,8 +8,10 @@ from __future__ import annotations
 import os
 import shutil
 import time
+from datetime import timedelta
 
 import typer
+from typer.core import TyperGroup
 
 from ..core import config, harnesses, jobs, server
 from ..core.controller import Controller
@@ -21,12 +23,32 @@ from ..core.models import (
     HarnessSession,
     HarnessStop,
     JobList,
+    JobPrune,
     LlmctlError,
 )
 from ..ui import views
 from ..ui.console import emit
 
-app = typer.Typer(no_args_is_help=True, help="Open an agent harness against the running server.")
+
+class HarnessGroup(TyperGroup):
+    """`harness`, with `jobs` listed beside `result` although it is a group."""
+
+    def list_commands(self, ctx) -> list[str]:
+        names = super().list_commands(ctx)  # typer puts groups after the plain verbs
+        names.remove("jobs")
+        names.insert(names.index("result") + 1, "jobs")
+        return names
+
+
+app = typer.Typer(
+    cls=HarnessGroup,
+    no_args_is_help=True,
+    help="Open an agent harness against the running server.",
+)
+
+# `harness jobs` run bare lists the tasks; `harness jobs prune` removes old ones.
+jobs_app = typer.Typer(help="List recent tasks, newest first, or prune old ones.")
+app.add_typer(jobs_app, name="jobs")
 
 # Everything after the first positional belongs to the harness, flags included.
 PASS_THROUGH = {"allow_interspersed_args": False, "ignore_unknown_options": True}
@@ -147,6 +169,13 @@ def job_list(limit: int = 20) -> JobList:
     return jobs.listing(limit)
 
 
+def job_prune(days: int = 30) -> JobPrune:
+    """Remove finished tasks started more than `days` days ago; running ones stay."""
+    if days < 1:
+        raise LlmctlError(f"days must be 1 or more, not {days}")
+    return jobs.prune(timedelta(days=days))
+
+
 def cancel(job: str) -> AskResult:
     """Stop a detached task that is still running."""
     return jobs.cancel(job)
@@ -259,13 +288,26 @@ def result_command(
         raise typer.Exit(1)
 
 
-@app.command("jobs")
+@jobs_app.callback(invoke_without_command=True)
 def jobs_command(
+    ctx: typer.Context,
     limit: int = typer.Option(20, "--limit", "-n", help="How many to show."),
     as_json: bool = typer.Option(False, "--json", help="Machine-readable output."),
 ) -> None:
     """List recent tasks, newest first."""
-    emit(job_list(limit), as_json, views.show_jobs)
+    if ctx.invoked_subcommand is None:
+        emit(job_list(limit), as_json, views.show_jobs)
+
+
+@jobs_app.command("prune")
+def jobs_prune_command(
+    days: int = typer.Option(
+        30, "--days", min=1, help="Remove finished tasks started more than this many days ago."
+    ),
+    as_json: bool = typer.Option(False, "--json", help="Machine-readable output."),
+) -> None:
+    """Remove old finished tasks and their output; running ones are kept."""
+    emit(job_prune(days), as_json, views.show_job_prune)
 
 
 @app.command("cancel", no_args_is_help=True)

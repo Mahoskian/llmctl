@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import fcntl
 import json
 import shutil
 import time
@@ -214,6 +215,57 @@ def test_an_unreadable_summary_is_rebuilt(served):
     summary.write_text("{not json")
     assert harness.result(first.job) == first
     assert AskResult.model_validate_json(summary.read_text()) == first
+
+
+def test_prune_removes_old_finished_tasks_and_keeps_running_and_recent_ones(served):
+    session = config.load().session  # the stand-in server's session, which is up
+    _job_folder("olddone", days_ago=40, exit_code=0)
+    _job_folder("oldfail", days_ago=40, exit_code=3)
+    _job_folder("oldlost", days_ago=40)  # no exit code and nothing running: killed
+    _job_folder("oldtmux", days_ago=40, tmux_session=session)  # detached, still running
+    foreground = _job_folder("oldfore", days_ago=40)
+    _job_folder("newdone", days_ago=29, exit_code=0)
+    (jobs.jobs_dir() / "stray").mkdir()  # not a job: no job.json
+
+    with open(foreground / "lock", "w") as lock:  # a foreground run in flight holds it
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        pruned = harness.job_prune()
+        states = {j.job: j.state for j in harness.job_list().jobs}
+
+    assert pruned.removed == ["olddone", "oldfail", "oldlost"]
+    assert states == {"oldtmux": "running", "oldfore": "running", "newdone": "done"}
+    assert sorted(p.name for p in jobs.jobs_dir().iterdir()) == [
+        "newdone",
+        "oldfore",
+        "oldtmux",
+        "stray",
+    ]
+    assert harness.job_prune(days=1).removed == ["newdone", "oldfore"]  # the run has ended
+    assert harness.job_prune(days=1).removed == []
+    with pytest.raises(LlmctlError, match="1 or more"):
+        harness.job_prune(days=0)
+
+
+def test_cli_jobs_prune(served):
+    _job_folder("olddone", days_ago=40, exit_code=0)
+    _job_folder("newdone", days_ago=2, exit_code=0)
+
+    out = runner.invoke(app, ["harness", "jobs", "-n", "1", "--json"])
+    assert out.exit_code == 0, out.output
+    assert [j["job"] for j in json.loads(out.stdout)["jobs"]] == ["newdone"]
+
+    out = runner.invoke(app, ["harness", "jobs", "prune", "--json"])
+    assert out.exit_code == 0, out.output
+    assert json.loads(out.stdout)["removed"] == ["olddone"]
+
+    out = runner.invoke(app, ["harness", "jobs", "prune", "--days", "1"])
+    assert out.exit_code == 0 and "Removed 1 finished task started before" in out.stdout
+
+    out = runner.invoke(app, ["harness", "jobs", "prune"])
+    assert out.exit_code == 0 and "Nothing to prune" in out.stdout
+
+    out = runner.invoke(app, ["harness", "jobs", "prune", "--days", "0"])
+    assert out.exit_code == 2  # a usage error, from typer
 
 
 def test_jobs_lists_newest_first(served):

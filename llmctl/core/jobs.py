@@ -20,16 +20,17 @@ import fcntl
 import json
 import os
 import secrets
+import shutil
 import subprocess
 import uuid
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
 from pydantic import BaseModel
 
 from . import config
-from .models import AskResult, HarnessEnv, JobList, LlmctlError
+from .models import AskResult, HarnessEnv, JobList, JobPrune, LlmctlError
 from .tmux import TmuxError, TmuxSession
 
 # Runs the harness, keeps its stderr and exit code, and copies its output to the
@@ -362,6 +363,25 @@ def listing(limit: int = 20) -> JobList:
             continue
     found.sort(key=lambda r: r.started_at, reverse=True)
     return JobList(jobs=found[:limit])
+
+
+def prune(older_than: timedelta) -> JobPrune:
+    """Remove the folders of finished jobs started more than `older_than` ago."""
+    before = datetime.now(UTC) - older_than
+    removed = []
+    for job_id in _ids():
+        try:
+            current = result(job_id)
+        except LlmctlError:
+            continue
+        if current.state == "running" or current.started_at >= before:
+            continue
+        try:
+            shutil.rmtree(_dir(job_id))
+        except OSError:
+            continue  # left for the next prune; the rest still go
+        removed.append(job_id)
+    return JobPrune(removed=sorted(removed), before=before)
 
 
 def cancel(job_id: str) -> AskResult:

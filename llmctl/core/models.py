@@ -265,3 +265,11 @@ class AskResult(BaseModel):
 
 class JobList(BaseModel):
     jobs: list[AskResult]
+
+
+class JobPrune(BaseModel):
+    """Finished jobs whose folders were removed; running jobs are never removed."""
+
+    removed: list[str]
+    # Only finished jobs started before this were removed.
+    before: datetime
