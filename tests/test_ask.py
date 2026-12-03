@@ -40,13 +40,14 @@ def _job_folder(
     tmux_server=None,
     boot=None,
     url=None,
+    harness="agent",
 ) -> Path:
     """A job's folder as a run leaves it, for a job started `days_ago` days back."""
     folder = jobs.jobs_dir() / job_id
     folder.mkdir(parents=True)
     job = jobs.Job(
         id=job_id,
-        harness="agent",
+        harness=harness,
         prompt="hi",
         cwd=str(folder),
         command=["x"],
@@ -206,11 +207,12 @@ def test_ask_names_only_running_tasks_known_to_be_on_its_server(served, fake):
         _job_folder("ended0", url=url, exit_code=0)
         assert harness.ask("agent", "go").warnings == []
 
-        held.enter_context(_hold(_job_folder("same00", url=url)))
+        # Its harness name is rich markup: the human view must print it as written.
+        held.enter_context(_hold(_job_folder("same00", url=url, harness="[red]agent[/]")))
         out = runner.invoke(app, ["harness", "ask", "agent", "go", "--json"])
         assert out.exit_code == 0, out.output
         [warning] = json.loads(out.stdout)["warnings"]
-        assert warning.startswith("job same00 (agent) is still running")
+        assert warning.startswith("job same00 ([red]agent[/]) is still running")
 
         out = runner.invoke(app, ["harness", "ask", "agent", "go"])
         assert out.exit_code == 0, out.output
