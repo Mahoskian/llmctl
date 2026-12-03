@@ -396,7 +396,10 @@ def prune(older_than: timedelta) -> JobPrune:
             current = result(job_id)
         except LlmctlError:
             continue
-        if current.state == "running" or current.started_at >= before:
+        started = current.started_at
+        if started.tzinfo is None:
+            started = started.astimezone()  # written without a zone: take it as local time
+        if current.state == "running" or started >= before:
             continue
         if current.state == "lost" and not TmuxSession.available():
             job = load(job_id)

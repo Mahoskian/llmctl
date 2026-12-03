@@ -382,6 +382,15 @@ def test_prune_removes_old_finished_tasks_and_keeps_running_and_recent_ones(serv
     assert harness.job_prune(days=100_000).removed == []  # the largest still works
 
 
+def test_prune_reads_a_start_time_without_a_zone_as_local_time():
+    for job_id, days_ago in (("naiveold", 40), ("naivenew", 2)):
+        job_file = _job_folder(job_id, exit_code=0) / "job.json"
+        written = json.loads(job_file.read_text())
+        written["started_at"] = (datetime.now() - timedelta(days=days_ago)).isoformat()
+        job_file.write_text(json.dumps(written))
+    assert harness.job_prune().removed == ["naiveold"]
+
+
 def test_cli_jobs_prune(served):
     _job_folder("olddone", days_ago=40, exit_code=0)
     _job_folder("newdone", days_ago=2, exit_code=0)
