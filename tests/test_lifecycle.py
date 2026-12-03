@@ -41,6 +41,13 @@ def test_start_status_stop(fake):
     assert stop.run().was_running is False
 
 
+def test_stop_kills_a_server_that_ignores_the_interrupt(fake):
+    start.run("deaf", timeout=20)
+    stopped = stop.run(timeout=1)
+    assert (stopped.was_running, stopped.forced) == (True, True)
+    assert status.run().state == "stopped"
+
+
 def test_start_refuses_when_already_running(fake):
     start.run("good", timeout=20)
     with pytest.raises(LlmctlError, match="already running"):

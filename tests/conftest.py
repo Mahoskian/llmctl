@@ -72,8 +72,10 @@ args = ["-ctk", "q8_0", "-ctv", "q8_0"]
 """
 
 FAKE_SERVER = '''#!{python}
-"""Pretends to be llama-server: answers /health and /props, or crashes on --crash."""
-import json, sys
+"""Pretends to be llama-server: answers /health and /props, or crashes on --crash.
+
+On --deaf it ignores SIGINT, so only killing its session stops it."""
+import json, signal, sys
 from http.server import BaseHTTPRequestHandler, HTTPServer
 
 args = sys.argv[1:]
@@ -83,6 +85,8 @@ if "--crash" in args:
     log.write("loading model\\nCUDA error: out of memory\\n")
     log.close()
     sys.exit(1)
+if "--deaf" in args:
+    signal.signal(signal.SIGINT, signal.SIG_IGN)
 log.write("I load_tensors: offloaded 10/20 layers to GPU\\n")
 log.write("\\x1b[32mI \\x1b[0mserver is listening\\n")
 log.flush()
@@ -327,6 +331,10 @@ args = ["--crash"]
 [models.mute]
 file = "{model}"
 args = ["--no-tools"]
+
+[models.deaf]
+file = "{model}"
+args = ["--deaf"]
 
 [harnesses.agent]
 command = ["{agent}", "--url", "{{url}}"]
