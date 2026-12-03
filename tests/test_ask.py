@@ -350,6 +350,51 @@ def test_prune_without_tmux_keeps_detached_tasks_it_cannot_see(tmp_path, monkeyp
     assert [p.name for p in jobs.jobs_dir().iterdir()] == ["detrun"]
 
 
+def _private_tmux(sock: Path, *args: str) -> subprocess.CompletedProcess[str]:
+    """Run tmux against a server of the test's own, never the default one."""
+    env = {k: v for k, v in os.environ.items() if k not in ("TMUX", "TMUX_TMPDIR")}
+    return subprocess.run(["tmux", "-S", str(sock), *args], capture_output=True, text=True, env=env)
+
+
+def test_prune_keeps_a_detached_task_its_tmux_server_does_not_say_has_stopped(
+    served, tmp_path, monkeypatch
+):
+    made, other, empty = tmp_path / "made.sock", tmp_path / "other.sock", tmp_path / "empty"
+    empty.mkdir()
+    for sock in (made, other):
+        _private_tmux(sock, "new-session", "-d", "-s", "holder", "sleep 120")
+    try:
+        monkeypatch.setenv("TMUX", f"{made},1,0")  # llmctl run in a client of another server
+        started = harness.ask("agent", "SLOW task", detach=True)
+        job_file = jobs.jobs_dir() / started.job / "job.json"
+        written = json.loads(job_file.read_text())
+        assert written["tmux_socket"] == str(made)
+        written["started_at"] = (datetime.now(UTC) - timedelta(days=3)).isoformat()
+        job_file.write_text(json.dumps(written))
+
+        # Pruned later from a client that finds no server, or another one: it reads lost.
+        monkeypatch.delenv("TMUX")
+        monkeypatch.setenv("TMUX_TMPDIR", str(empty))
+        assert harness.result(started.job).state == "lost"
+        assert harness.job_prune(days=1).removed == []
+        monkeypatch.setenv("TMUX", f"{other},1,0")
+        assert harness.result(started.job).state == "lost"
+        assert harness.job_prune(days=1).removed == []
+        assert _private_tmux(made, "has-session", "-t", f"={started.tmux_session}").returncode == 0
+        # Nor when no server answers on the socket it recorded (a private /tmp hides it, say).
+        job_file.write_text(json.dumps({**written, "tmux_socket": str(tmp_path / "hidden.sock")}))
+        assert harness.job_prune(days=1).removed == []
+        job_file.write_text(json.dumps(written))
+
+        # The server that made the session answers without it: the task has stopped.
+        _private_tmux(made, "kill-session", "-t", f"={started.tmux_session}")
+        assert harness.result(started.job).state == "lost"
+        assert harness.job_prune(days=1).removed == [started.job]
+    finally:
+        for sock in (made, other):
+            _private_tmux(sock, "kill-server")
+
+
 def test_prune_removes_old_finished_tasks_and_keeps_running_and_recent_ones(served):
     session = config.load().session  # the stand-in server's session, which is up
     _job_folder("olddone", days_ago=40, exit_code=0)

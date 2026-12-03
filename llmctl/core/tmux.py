@@ -37,6 +37,26 @@ class TmuxSession(BaseModel):
         # "=" makes tmux match the name exactly instead of by prefix.
         return self.available() and self._run("has-session", "-t", f"={self.name}").returncode == 0
 
+    def socket(self) -> str | None:
+        """The socket of the tmux server holding the session, or None if it is not found."""
+        result = self._run("display-message", "-p", "-t", f"={self.name}:", "#{socket_path}")
+        return (result.stdout.strip() or None) if result.returncode == 0 else None
+
+    def missing_from(self, socket: str) -> bool:
+        """True only if the tmux server at `socket` answers and has no such session.
+
+        No server there, or tmux failing, proves nothing: the session may be on
+        a server this process cannot reach (a private /tmp, say).
+        """
+        if not self.available():
+            return False
+        listed = subprocess.run(
+            ["tmux", "-S", socket, "list-sessions", "-F", "#{session_name}"],
+            capture_output=True,
+            text=True,
+        )
+        return listed.returncode == 0 and self.name not in listed.stdout.splitlines()
+
     def create(self, command: Sequence[str]) -> None:
         """Start `command` detached. The session ends when the command exits."""
         if not self.available():

@@ -56,6 +56,7 @@ class Job(BaseModel):
     started_at: datetime
     detached: bool = False
     tmux_session: str | None = None
+    tmux_socket: str | None = None  # of the tmux server that holds the session
 
 
 def jobs_dir() -> Path:
@@ -185,6 +186,9 @@ def run(job: Job, settings: HarnessEnv, *, detach: bool = False) -> AskResult:
             session.create_interactive(wrapped, cwd=job.cwd, env=env)
         except TmuxError as exc:
             raise LlmctlError(str(exc)) from exc
+        # A later llmctl may talk to another tmux server; prune asks this one.
+        job.tmux_socket = session.socket()
+        _save(job)
     else:
         _dir(job.id).mkdir(parents=True, exist_ok=True)
         with open(_dir(job.id) / LOCK, "w") as lock:
@@ -387,6 +391,24 @@ def listing(limit: int = 20) -> JobList:
     return JobList(jobs=found[:limit])
 
 
+def _stopped(job_id: str) -> bool:
+    """True if a job read as lost has surely stopped, so prune may remove it.
+
+    A detached job also reads as lost when this process's tmux client asks
+    another server than the one holding its session (another socket, a private
+    /tmp, no tmux on PATH). Only that server answering without the session
+    shows the job has stopped; a job that did not record the server is kept.
+    """
+    job = load(job_id)
+    if job is None:
+        return False
+    if not job.tmux_session:
+        return True  # a foreground job: it holds no lock, so nothing of it runs
+    return job.tmux_socket is not None and TmuxSession(name=job.tmux_session).missing_from(
+        job.tmux_socket
+    )
+
+
 def prune(older_than: timedelta) -> JobPrune:
     """Remove the folders of finished jobs started more than `older_than` ago."""
     before = datetime.now(UTC) - older_than
@@ -401,10 +423,8 @@ def prune(older_than: timedelta) -> JobPrune:
             started = started.astimezone()  # written without a zone: take it as local time
         if current.state == "running" or started >= before:
             continue
-        if current.state == "lost" and not TmuxSession.available():
-            job = load(job_id)
-            if job is None or job.tmux_session:
-                continue  # without tmux a detached job still running reads as lost
+        if current.state == "lost" and not _stopped(job_id):
+            continue
         try:
             shutil.rmtree(_dir(job_id))
         except OSError:
