@@ -64,6 +64,15 @@ def test_schema_prints_one_json_document_with_or_without_json():
     jsonschema.Draft202012Validator(document["commands"]["schema"]).validate(document)
 
 
+def test_each_schema_names_the_draft_it_follows():
+    document = json.loads(schema.run().model_dump_json())
+    schemas = [s for s in document["commands"].values() if s is not None] + [document["error"]]
+    for each in schemas:
+        assert each["$schema"] == "https://json-schema.org/draft/2020-12/schema"
+        assert jsonschema.validators.validator_for(each) is jsonschema.Draft202012Validator
+        jsonschema.Draft202012Validator.check_schema(each)
+
+
 def test_a_command_with_more_than_one_result_accepts_each():
     start = json.loads(schema.run().model_dump_json())["commands"]["start"]
     choices = {json.dumps(choice) for choice in start["anyOf"]}

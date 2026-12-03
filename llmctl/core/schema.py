@@ -63,9 +63,12 @@ class _Printed(GenerateJsonSchema):
 
 
 def json_schema(models: tuple[type[BaseModel], ...]) -> dict[str, Any]:
-    return TypeAdapter(reduce(or_, models)).json_schema(
+    schema = TypeAdapter(reduce(or_, models)).json_schema(
         mode="serialization", schema_generator=_Printed
     )
+    # Named on each schema, not on the document, which is itself no schema: a reader that
+    # takes one command's schema out still knows the draft it follows.
+    return {"$schema": _Printed.schema_dialect, **schema}
 
 
 def build(root: Any) -> SchemaDocument:

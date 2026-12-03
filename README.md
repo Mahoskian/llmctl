@@ -89,7 +89,8 @@ prints that result and exits 1, with no error document.
 `llmctl schema` prints one JSON document that describes all of this: for each
 command (`"model list"`), the JSON schema of what it prints under `--json`, or null
 for one with no `--json` (`attach`); the schema of the error document; the exit code
-of each error code; and what each exit code means. `llmctl --version` prints the
+of each error code; and what each exit code means. Each schema names the draft it
+follows (2020-12) in its `$schema` key. `llmctl --version` prints the
 version, which the document also holds.
 
 ## Configuration
