@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import json
 import re
 from pathlib import Path
 
@@ -109,22 +108,6 @@ def scan(directory: Path | None = None, *, add_new: bool = False) -> ScanResult:
             entry.added = True
         entries.append(entry)
     return ScanResult(directory=directory, entries=entries)
-
-
-def drop_block(text: str, table: str, name: str) -> str:
-    """`text` without the [<table>.<name>] table: its header up to the next header."""
-    headers = {f"[{table}.{name}]", f"[{table}.{json.dumps(name)}]"}
-    kept: list[str] = []
-    inside = False
-    for line in text.splitlines():
-        stripped = line.strip()
-        if stripped.startswith("["):
-            inside = stripped in headers
-        if not inside:
-            kept.append(line)
-    # Removing a block can leave a run of blank lines behind; collapse it.
-    result = re.sub(r"\n{3,}", "\n\n", "\n".join(kept))
-    return result.rstrip("\n") + "\n"
 
 
 def remove(name: str, *, delete_files: bool = False) -> RemoveResult:

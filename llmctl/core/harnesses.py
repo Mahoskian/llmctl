@@ -2,14 +2,12 @@
 
 from __future__ import annotations
 
-import json
 import os
 import re
 import shutil
 
 from . import config
 from .errors import ErrorCode
-from .library import drop_block
 from .models import (
     HarnessChange,
     HarnessEnv,
@@ -131,10 +129,9 @@ def add(name: str, command: list[str]) -> HarnessChange:
             f"bad placeholder in the command (use {PLACEHOLDERS}): {exc}",
             code=ErrorCode.INVALID_ARGUMENT,
         ) from exc
-    path = config.config_path()
-    block = f"\n[harnesses.{name}]\ncommand = {json.dumps(command)}\n"
-    path.write_text(path.read_text().rstrip("\n") + "\n" + block)
-    config.load()  # fail loudly now if what was written does not parse
+    path = config.edit(
+        lambda document: config.add_table(document, "harnesses", name, {"command": command})
+    )
     return HarnessChange(names=[name], config_path=path)
 
 
@@ -152,14 +149,7 @@ def remove(name: str) -> HarnessChange:
             code=ErrorCode.UNSUPPORTED,
             hint="'add' can override it",
         )
-    path = config.config_path()
-    path.write_text(drop_block(path.read_text(), "harnesses", name))
-    if name in defined_in_file():
-        raise LlmctlError(
-            f"could not find the [harnesses.{name}] block in {path}",
-            code=ErrorCode.BAD_CONFIG,
-            hint="edit it by hand",
-        )
+    path = config.edit(lambda document: config.remove_table(document, "harnesses", name))
     return HarnessChange(names=[name], config_path=path)
 
 
