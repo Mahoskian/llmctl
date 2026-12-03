@@ -9,7 +9,7 @@ from ..core.controller import START_TIMEOUT, Controller
 from ..core.errors import ErrorCode
 from ..core.models import LlmctlError, StartResult
 from ..ui import views
-from ..ui.console import emit
+from ..ui.console import emit, json_option
 
 
 def run(*, wait: bool = True, timeout: float = START_TIMEOUT) -> StartResult:
@@ -27,7 +27,7 @@ def run(*, wait: bool = True, timeout: float = START_TIMEOUT) -> StartResult:
 def command(
     wait: bool = typer.Option(True, "--wait/--no-wait", help="Wait until the model has loaded."),
     timeout: float = typer.Option(START_TIMEOUT, "--timeout", help="Seconds to wait for loading."),
-    as_json: bool = typer.Option(False, "--json", help="Machine-readable output."),
+    as_json: bool = json_option(),
 ) -> None:
     """Restart the server with the settings it was started with."""
     result = run(wait=wait, timeout=timeout)

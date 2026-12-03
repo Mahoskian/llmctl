@@ -5,8 +5,9 @@ from __future__ import annotations
 
 import sys
 from collections.abc import Callable
-from typing import NoReturn
+from typing import Any, NoReturn
 
+import typer
 from pydantic import BaseModel
 from rich.console import Console
 from rich.markup import escape
@@ -15,6 +16,11 @@ from ..core.errors import LlmctlError
 
 console = Console()
 err = Console(stderr=True)
+
+
+def json_option(help: str = "Machine-readable output.") -> Any:
+    """The `--json` option of every command, defined once so they all behave alike."""
+    return typer.Option(False, "--json", help=help)
 
 
 def emit[T: BaseModel](result: T, as_json: bool, render: Callable[[T], None]) -> None:

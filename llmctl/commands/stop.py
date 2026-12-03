@@ -8,7 +8,7 @@ from ..core import config
 from ..core.controller import STOP_TIMEOUT, Controller
 from ..core.models import StopResult
 from ..ui import views
-from ..ui.console import emit
+from ..ui.console import emit, json_option
 
 
 def run(*, timeout: float = STOP_TIMEOUT) -> StopResult:
@@ -17,7 +17,7 @@ def run(*, timeout: float = STOP_TIMEOUT) -> StopResult:
 
 def command(
     timeout: float = typer.Option(STOP_TIMEOUT, "--timeout", help="Seconds before forcing it."),
-    as_json: bool = typer.Option(False, "--json", help="Machine-readable output."),
+    as_json: bool = json_option(),
 ) -> None:
     """Stop the server."""
     emit(run(timeout=timeout), as_json, views.show_stop)
