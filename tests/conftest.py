@@ -21,6 +21,7 @@ from pathlib import Path
 
 import jsonschema
 import pytest
+import typer.rich_utils
 
 # Newer typer vendors click and exposes no public way to the running command's context;
 # older typer, which pyproject.toml still allows, runs on click itself.
@@ -261,6 +262,16 @@ def isolated_dirs(tmp_path, monkeypatch):
     cfg_dir = tmp_path / "config" / "llmctl"
     cfg_dir.mkdir(parents=True)
     (cfg_dir / "config.toml").write_text(SAMPLE_CONFIG)
+
+
+@pytest.fixture(autouse=True)
+def plain_typer_output(monkeypatch):
+    """Typer's own usage errors and help come out without colour, as in a plain terminal.
+
+    Typer forces colour when GITHUB_ACTIONS, FORCE_COLOR or PY_COLORS is set, and the
+    colour codes then split a looked-for phrase such as '--limit' on a CI runner only.
+    """
+    monkeypatch.setattr(typer.rich_utils, "FORCE_TERMINAL", False)
 
 
 @pytest.fixture

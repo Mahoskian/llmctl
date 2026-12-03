@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import re
 import shutil
 import subprocess
 from collections.abc import Sequence
@@ -13,6 +14,16 @@ from pydantic import BaseModel, ConfigDict
 WINDOW = "server"
 # tmux has no "unlimited" scrollback; this is large, and memory is used only as it fills.
 SCROLLBACK_LINES = 1_000_000
+
+
+def _pane_id(printed: str) -> str | None:
+    """The pane id `new-window -P` printed, or None if there is none.
+
+    It is the first line: an after-new-window hook in the user's tmux.conf can
+    print to the same output after it.
+    """
+    first = printed.split("\n", 1)[0].strip()
+    return first if re.fullmatch(r"%\d+", first) else None
 
 
 class TmuxError(RuntimeError):
@@ -52,6 +63,22 @@ class TmuxSession(BaseModel):
     def exists(self) -> bool:
         # "=" makes tmux match the name exactly instead of by prefix.
         return self.available() and self._run("has-session", "-t", f"={self.name}").returncode == 0
+
+    def running(self, pane: str | None) -> bool:
+        """True while the program in `pane` of this session still runs.
+
+        The session alone does not say so: under remain-on-exit the pane stays,
+        dead, after its program exits, and a window or pane someone opened keeps
+        the session up. With no pane known, the session existing is all there is.
+        """
+        if pane is None:
+            return self.exists()
+        if not self.available():
+            return False
+        listed = self._run(
+            "list-panes", "-s", "-t", f"={self.name}", "-F", "#{pane_id} #{pane_dead}"
+        )
+        return listed.returncode == 0 and f"{pane} 0" in listed.stdout.splitlines()
 
     def server(self) -> TmuxServer | None:
         """The tmux server holding the session, or None if it is not found."""
@@ -114,12 +141,14 @@ class TmuxSession(BaseModel):
         cwd: str,
         env: dict[str, str],
         scrollback: int = SCROLLBACK_LINES,
-    ) -> None:
+    ) -> str | None:
         """Start an interactive program detached, with a deep scrollback.
 
         History depth is fixed when a window is created, so the session starts
         with a placeholder window, gets its options, and only then opens the
-        real one. The session ends when the program exits.
+        real one. Returns the id of the program's pane, if tmux gave it. The
+        session ends when the program exits, unless remain-on-exit or another
+        window keeps it up: see `running`.
         """
         if not self.available():
             raise TmuxError("tmux is not installed")
@@ -134,15 +163,20 @@ class TmuxSession(BaseModel):
             ["set-option", "-t", f"{target}:", "history-limit", str(scrollback)],
             ["set-option", "-t", f"{target}:", "mouse", "on"],  # wheel scrolls the history
         ]
-        window = ["new-window", "-t", f"{target}:", "-n", WINDOW, "-c", cwd]
+        window = ["new-window", "-P", "-F", "#{pane_id}", "-t", f"{target}:", "-n", WINDOW]
+        window += ["-c", cwd]
         for key, value in env.items():
             window += ["-e", f"{key}={value}"]
         steps += [[*window, *command], ["kill-window", "-t", f"{target}:init"]]
+        pane = None
         for step in steps:
             result = self._run(*step)
             if result.returncode != 0:
                 self._run("kill-session", "-t", target)
                 raise TmuxError(result.stderr.strip() or f"tmux {step[0]} failed")
+            if step[0] == "new-window":
+                pane = _pane_id(result.stdout)
+        return pane
 
     def pid(self) -> int | None:
         """The process running in the session: the command given to `create`."""
