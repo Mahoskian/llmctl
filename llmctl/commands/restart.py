@@ -8,6 +8,7 @@ from ..core import config
 from ..core.controller import START_TIMEOUT, Controller
 from ..core.errors import ErrorCode
 from ..core.models import LlmctlError, StartResult
+from ..core.schema import results
 from ..ui import views
 from ..ui.console import emit, json_option
 
@@ -24,6 +25,7 @@ def run(*, wait: bool = True, timeout: float = START_TIMEOUT) -> StartResult:
     return controller.start(record.plan, wait=wait, timeout=timeout)
 
 
+@results(StartResult)
 def command(
     wait: bool = typer.Option(True, "--wait/--no-wait", help="Wait until the model has loaded."),
     timeout: float = typer.Option(START_TIMEOUT, "--timeout", help="Seconds to wait for loading."),

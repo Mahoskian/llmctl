@@ -18,7 +18,7 @@ import typer
 from typer.core import TyperGroup
 
 from . import __version__
-from .commands import attach, bench, harness, logs, model, restart, start, status, stop
+from .commands import attach, bench, harness, logs, model, restart, schema, start, status, stop
 from .core.errors import LlmctlError
 from .ui import console, helptree
 from .ui.console import fail
@@ -64,6 +64,7 @@ app.command("restart")(restart.command)
 app.command("status")(status.command)
 app.command("attach")(attach.command)
 app.command("logs")(logs.command)
+app.command("schema")(schema.command)
 
 # Everything else is grouped by concept. A group run bare prints its help.
 app.add_typer(model.app, name="model")

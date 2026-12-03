@@ -171,7 +171,8 @@ def test_root_help_shows_the_verb_tree():
             "bench · Measure models and keep the results",
             "harness · Open an agent harness against the running server",
         ]
-        assert panels["Server"] == ["start", "stop", "restart", "status", "attach", "logs"]
+        server = ["start", "stop", "restart", "status", "attach", "logs", "schema"]
+        assert panels["Server"] == server
         assert panels["model · The models llmctl knows about"] == [
             "├ list",
             "├ add",

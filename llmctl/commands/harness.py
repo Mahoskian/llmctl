@@ -24,6 +24,7 @@ from ..core.models import (
     JobList,
     LlmctlError,
 )
+from ..core.schema import results
 from ..ui import views
 from ..ui.console import emit, json_option
 
@@ -175,6 +176,7 @@ def prune() -> HarnessChange:
 
 
 @app.command("list")
+@results(HarnessList)
 def list_command(
     as_json: bool = json_option(),
 ) -> None:
@@ -183,6 +185,7 @@ def list_command(
 
 
 @app.command("run", no_args_is_help=True, context_settings=PASS_THROUGH)
+@results(HarnessSession)
 def run_command(
     argv: list[str] = typer.Argument(None, help="A harness name (see `list`) or a command."),
     port: int | None = typer.Option(None, "--port", "-p"),
@@ -206,6 +209,7 @@ def run_command(
 
 
 @app.command("stop", no_args_is_help=True)
+@results(HarnessStop)
 def stop_command(
     name: str = typer.Argument(..., help="Harness name."),
     as_json: bool = json_option(),
@@ -215,6 +219,7 @@ def stop_command(
 
 
 @app.command("ask", no_args_is_help=True)
+@results(AskResult)
 def ask_command(
     name: str = typer.Argument(..., help="Harness name."),
     prompt: str = typer.Argument(..., help="The task, as one quoted argument."),
@@ -254,6 +259,7 @@ def ask_command(
 
 
 @app.command("result", no_args_is_help=True)
+@results(AskResult)
 def result_command(
     job: str = typer.Argument(..., help="Job id, as printed by `ask`."),
     wait: bool = typer.Option(False, "--wait", "-w", help="Block until it has finished."),
@@ -267,6 +273,7 @@ def result_command(
 
 
 @app.command("jobs")
+@results(JobList)
 def jobs_command(
     limit: int = typer.Option(20, "--limit", "-n", help="How many to show."),
     as_json: bool = json_option(),
@@ -276,6 +283,7 @@ def jobs_command(
 
 
 @app.command("cancel", no_args_is_help=True)
+@results(AskResult)
 def cancel_command(
     job: str = typer.Argument(..., help="Job id."),
     as_json: bool = json_option(),
@@ -285,6 +293,7 @@ def cancel_command(
 
 
 @app.command("env")
+@results(HarnessEnv)
 def env_command(
     port: int | None = typer.Option(None, "--port", "-p"),
     host: str | None = typer.Option(None, "--host"),
@@ -298,6 +307,7 @@ def env_command(
 
 
 @app.command("add", no_args_is_help=True, context_settings=PASS_THROUGH)
+@results(HarnessChange)
 def add_command(
     name: str = typer.Argument(..., help="Name to open it by."),
     command: list[str] = typer.Argument(..., help="Its command; may use {url} {model} {key}."),
@@ -308,6 +318,7 @@ def add_command(
 
 
 @app.command("remove", no_args_is_help=True)
+@results(HarnessChange)
 def remove_command(
     name: str = typer.Argument(..., help="Harness name."),
     as_json: bool = json_option(),
@@ -317,6 +328,7 @@ def remove_command(
 
 
 @app.command("prune")
+@results(HarnessChange)
 def prune_command(
     as_json: bool = json_option(),
 ) -> None:
