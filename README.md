@@ -109,6 +109,11 @@ config has no models: register them with `llmctl model scan --add` or
 prints) unless its `[harnesses.<name>]` table sets `output = "text"`, which takes
 the whole output as the answer. Any other value is read as text.
 
+`harness ask` warns when another job is still running on the same server, and
+names it: the server has one slot, so the jobs take turns, and each turn
+re-evaluates the prompt the other's turn pushed out of the cache. The warning is
+in the result's `warnings` under `--json`.
+
 ## Development
 
 ```sh
