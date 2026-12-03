@@ -65,6 +65,7 @@ class Job(BaseModel):
     detached: bool = False
     tmux_session: str | None = None
     tmux_server: TmuxServer | None = None  # the one that holds the session
+    tmux_pane: str | None = None  # the job's own pane; its session can outlive it
     boot: Boot | None = None  # where it started; a later boot there proves it over
 
 
@@ -203,7 +204,7 @@ def run(job: Job, settings: HarnessEnv, *, detach: bool = False) -> AskResult:
         job.detached, job.tmux_session = True, session.name
         _save(job)
         try:
-            session.create_interactive(wrapped, cwd=job.cwd, env=env)
+            job.tmux_pane = session.create_interactive(wrapped, cwd=job.cwd, env=env)
         except TmuxError as exc:
             raise LlmctlError(str(exc), code=ErrorCode.TMUX_FAILED) from exc
         # A later llmctl may talk to another tmux server; prune asks this one.
@@ -335,14 +336,17 @@ def result(job_id: str) -> AskResult:
         output_path=folder / "out.jsonl",
     )
     # Whether anything of the job still runs is asked once, before its files are
-    # read. Its exit code is written before its session or lock goes, so a job
+    # read: its lock, or for a detached job its own program in tmux, not its
+    # session, which a dead pane or another window can keep up after the job ends.
+    # Its exit code is written before that program or the lock goes, so a job
     # already over here has its exit code there, or never wrote one; asked after
     # the read, a job that ends normally in between would look killed. And the
     # exit code comes before tee has copied the last of the output, so only a job
-    # over before the read has all of its output read: one not over that has no
-    # answer yet is still running, not failed, or `result --wait` would stop on it.
+    # over before the read has all of its output read: one not over whose output
+    # does not yet read as a success is still running, not failed, or
+    # `result --wait` would stop on it.
     session = TmuxSession(name=job.tmux_session) if job.tmux_session else None
-    in_tmux = session is not None and session.exists()
+    in_tmux = session is not None and session.running(job.tmux_pane)
     over = not in_tmux and not _held(job_id)
     try:
         exit_code = int((folder / "exit").read_text().strip())

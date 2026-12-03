@@ -24,7 +24,7 @@ from llmctl.commands import harness, start, status
 from llmctl.core import config, jobs
 from llmctl.core.errors import ErrorCode
 from llmctl.core.models import AskResult, HarnessEnv, LlmctlError
-from llmctl.core.tmux import TmuxServer, TmuxSession
+from llmctl.core.tmux import WINDOW, TmuxServer, TmuxSession
 from llmctl.ui import views
 
 pytestmark = pytest.mark.skipif(shutil.which("tmux") is None, reason="tmux is not installed")
@@ -330,7 +330,7 @@ def test_a_task_whose_output_is_still_being_copied_is_running_until_it_is_over(
         return asked < 3
 
     if detached:
-        monkeypatch.setattr(TmuxSession, "exists", tee_ends_at_the_third_question)
+        monkeypatch.setattr(TmuxSession, "running", tee_ends_at_the_third_question)
         monkeypatch.setattr(jobs, "_held", lambda _: False)
     else:
         monkeypatch.setattr(jobs, "_held", tee_ends_at_the_third_question)
@@ -365,7 +365,7 @@ def test_a_task_that_ends_normally_while_it_is_read_is_never_read_as_lost(
         return asked < ends_at
 
     if detached:
-        monkeypatch.setattr(TmuxSession, "exists", still_running)
+        monkeypatch.setattr(TmuxSession, "running", still_running)
         monkeypatch.setattr(jobs, "_held", lambda _: False)
     else:
         monkeypatch.setattr(jobs, "_held", still_running)
@@ -536,6 +536,53 @@ def test_a_session_named_with_a_space_is_found_on_its_tmux_server(tmp_path):
         assert not job.missing_from(server)
         _private_tmux(sock, "kill-session", "-t", f"={job.name}")
         assert job.missing_from(server)  # and the server's session "my llm" read right
+    finally:
+        _private_tmux(sock, "kill-server")
+
+
+FAILS_WHEN_LET = """\
+import json, pathlib, sys, time
+while not pathlib.Path(sys.argv[1]).exists():
+    time.sleep(0.05)
+print(json.dumps({"type": "system", "subtype": "init"}), flush=True)
+print("model not found", file=sys.stderr)
+sys.exit(3)
+"""
+
+
+@pytest.mark.parametrize("kept_by", ["remain-on-exit", "window", "pane"])
+def test_a_failed_detached_task_is_over_once_its_program_ends_though_its_session_stays(
+    served, tmp_path, monkeypatch, kept_by
+):
+    # A tmux.conf may keep a dead pane, and someone watching may open a window or split
+    # the job's: the session then outlives the job, which must still read failed.
+    sock, gate, script = tmp_path / "own.sock", tmp_path / "gate", tmp_path / "fails.py"
+    script.write_text(FAILS_WHEN_LET)
+    cfg = config.config_path()
+    command = f'["{sys.executable}", "{script}", "{gate}"]'
+    cfg.write_text(cfg.read_text() + f"\n[harnesses.fails]\ncommand = {command}\nask = []\n")
+    _private_tmux(sock, "new-session", "-d", "-s", "holder", "sleep 120")
+    try:
+        if kept_by == "remain-on-exit":
+            _private_tmux(sock, "set-option", "-g", "remain-on-exit", "on")
+        monkeypatch.setenv("TMUX", f"{sock},1,0")  # llmctl run in a client of that server
+        started = harness.ask("fails", "go", detach=True)
+        if kept_by == "window":
+            _private_tmux(sock, "new-window", "-d", "-t", f"={started.tmux_session}:")
+        elif kept_by == "pane":
+            _private_tmux(sock, "split-window", "-d", "-t", f"={started.tmux_session}:{WINDOW}")
+        assert harness.result(started.job).state == "running"
+
+        gate.touch()
+        _wait_until(lambda: harness.result(started.job).state != "running", timeout=5)
+        ended = harness.result(started.job)
+        assert (ended.state, ended.exit_code, ended.detail) == ("failed", 3, "model not found")
+        assert ended.tmux_session is None
+        held = _private_tmux(sock, "has-session", "-t", f"={started.tmux_session}")
+        assert held.returncode == 0  # the session is still up
+        assert (jobs.jobs_dir() / started.job / "summary.json").exists()
+        assert [j.state for j in harness.job_list().jobs] == ["failed"]
+        assert jobs.prune(timedelta(0)).removed == [started.job]  # with its session still up
     finally:
         _private_tmux(sock, "kill-server")
 
