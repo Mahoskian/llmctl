@@ -718,6 +718,24 @@ def test_a_document_still_finds_its_tables_after_a_comment_moves_up():
     assert document["harnesses"]["mine"]["command"] == ["sh"]
     assert document["models"]["a"]["file"] == "a.gguf"
 
+    # A table split around others is indexed by a tuple of places.
+    document = tomlkit.parse(
+        'server = "x"\n[models.a]\nfile = "a"\n# Heading h.\n[harnesses.h]\ncommand = ["h"]\n'
+        '[models.b]\nfile = "b"\n[harnesses.g]\ncommand = ["g"]\n'
+    )
+    core_config.remove_table(document, "models", "a")
+    assert list(document["harnesses"]) == ["h", "g"]
+    assert list(document["models"]) == ["b"]
+
+
+def test_a_removed_table_with_a_sub_table_leaves_the_comment_above_the_next():
+    document = tomlkit.parse(
+        '[models.a]\nfile = "a"\n[models.a.meta]\nk = 1\n'
+        '# c2\n# c3\n[harnesses.h]\ncommand = ["sh"]\n'
+    )
+    core_config.remove_table(document, "models", "a")
+    assert tomlkit.dumps(document) == '# c2\n# c3\n[harnesses.h]\ncommand = ["sh"]\n'
+
 
 def test_comments_that_run_on_from_the_last_table_go_with_it():
     document = tomlkit.parse('[models.z]\nfile = "z"\n\n[models.a]\nfile = "a"\n# mmproj = "x"\n')
