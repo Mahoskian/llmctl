@@ -9,9 +9,14 @@ from __future__ import annotations
 import os
 import shutil
 import tomllib
+from collections.abc import Callable
 from pathlib import Path
+from typing import Any
 
+import tomlkit
 from pydantic import BaseModel, Field, ValidationError
+from tomlkit.exceptions import TOMLKitError
+from tomlkit.items import InlineTable
 
 from .errors import ErrorCode, LlmctlError
 
@@ -175,3 +180,60 @@ def read(path: Path | None = None) -> str:
         return path.read_text(encoding="utf-8")
     except (OSError, UnicodeDecodeError) as exc:
         raise LlmctlError(f"bad config file: {exc}", code=ErrorCode.BAD_CONFIG) from exc
+
+
+def edit(change: Callable[[tomlkit.TOMLDocument], None]) -> Path:
+    """Apply `change` to the config file and write it back; returns the file's path.
+
+    tomlkit keeps the comments and layout the change does not touch. The result
+    must still load, or the file is left as it was.
+    """
+    path = config_path()
+    text = read(path)
+    try:
+        # Without a final newline, a table added at the end would butt onto the last line.
+        document = tomlkit.parse(text if text.endswith("\n") else text + "\n")
+        change(document)
+    except TOMLKitError as exc:
+        raise LlmctlError(f"bad config file: {exc}", code=ErrorCode.BAD_CONFIG) from exc
+    # Removing the last table leaves the blank line that led into it.
+    text = tomlkit.dumps(document).rstrip("\n") + "\n"
+    parse(text)
+    try:
+        # Encoded before the file is opened: opening it for writing empties it.
+        data = text.encode("utf-8")
+    except UnicodeEncodeError as exc:  # the file was UTF-8, so the change brought it
+        raise LlmctlError(
+            f"cannot put that in the config file, which is UTF-8: {exc}",
+            code=ErrorCode.INVALID_ARGUMENT,
+        ) from exc
+    path.write_bytes(data)
+    return path
+
+
+def add_table(
+    document: tomlkit.TOMLDocument, table: str, name: str, values: dict[str, Any]
+) -> None:
+    """Add `values` as [<table>.<name>] at the end of the file.
+
+    If the file holds `<table>` as an inline table, the entry joins it in kind,
+    since no [<table>.<name>] header may follow an inline table.
+    """
+    parent = document.get(table)
+    if isinstance(parent, InlineTable):
+        entry = tomlkit.inline_table()
+        entry.update(values)
+        parent[name] = entry
+        return
+    entry = tomlkit.table()
+    entry.update(values)
+    # A super table renders as a lone [<table>.<name>] header, which TOML allows
+    # after the file's other [<table>.*] tables, wherever those are.
+    wrapper = tomlkit.table(is_super_table=True)
+    wrapper.append(name, entry)
+    document.append(table, wrapper)
+
+
+def remove_table(document: tomlkit.TOMLDocument, table: str, name: str) -> None:
+    """Remove the <table>.<name> entry, however the file spells it."""
+    del document[table][name]
