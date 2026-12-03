@@ -7,7 +7,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 from .errors import ErrorCode
 
@@ -24,6 +24,18 @@ class ErrorDetail(BaseModel):
     message: str
     # What to do about it; null when there is nothing to add.
     hint: str | None
+
+    @field_validator("message", "hint")
+    @classmethod
+    def _encodable(cls, text: str | None) -> str | None:
+        # Arguments and paths that are not UTF-8 arrive as lone surrogates, which JSON
+        # cannot hold: write such a byte as \xff instead of failing to print the error.
+        if text is None:
+            return None
+        try:
+            return text.encode("utf-8", "surrogateescape").decode("utf-8", "backslashreplace")
+        except UnicodeEncodeError:  # a surrogate not made from a byte, e.g. read from JSON
+            return text.encode("utf-8", "backslashreplace").decode("utf-8")
 
 
 class ErrorDocument(BaseModel):

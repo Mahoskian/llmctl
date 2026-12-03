@@ -5,6 +5,7 @@ from __future__ import annotations
 import ast
 import json
 import shutil
+import sys
 from pathlib import Path
 
 import pytest
@@ -100,6 +101,27 @@ def test_a_bad_config_file_under_json_is_an_error_document(text, monkeypatch, ca
 def test_markup_and_emoji_in_a_message_reach_the_document_as_written(monkeypatch, capsys):
     _, stdout, _ = _run(["harness", "result", "[b]:fire:", "--json"], monkeypatch, capsys)
     assert _error(stdout)["message"] == "unknown job '[b]:fire:'"
+
+
+@pytest.mark.parametrize(
+    ("argv", "code", "written"),
+    [
+        # Python hands a byte that is not UTF-8 in argv over as a lone surrogate.
+        (["harness", "result", "\udcff", "--json"], "job_not_found", "unknown job '\\xff'"),
+        (["model", "add", "/no\udcffpe.gguf", "--json"], "file_not_found", "/no\\xffpe.gguf"),
+    ],
+)
+def test_a_message_holding_a_non_utf8_argument_is_still_an_error_document(
+    argv, code, written, monkeypatch, capsys
+):
+    # As Python's own stderr does; the captured one would refuse the surrogate.
+    sys.stderr.reconfigure(errors="backslashreplace")
+    status, stdout, stderr = _run(argv, monkeypatch, capsys)
+    assert status == 3
+    error = _error(stdout)
+    assert error["code"] == code
+    assert written in error["message"]
+    assert stderr.startswith("error: ")
 
 
 def test_without_json_the_failure_is_one_line_on_stderr_only(monkeypatch, capsys):
