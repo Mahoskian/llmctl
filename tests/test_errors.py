@@ -50,6 +50,13 @@ def test_codes_are_unique_and_each_has_an_error_class():
     assert usage == {ErrorCode.INVALID_ARGUMENT, ErrorCode.UNSUPPORTED}
 
 
+def test_each_exit_code_keeps_its_number_and_says_what_it_means():
+    assert [int(code) for code in ExitCode] == [1, 2, 3, 4, 5]
+    assert ExitCode(3) is ExitCode.NOT_FOUND  # looked up by number, as before
+    for code in ExitCode:
+        assert code.meaning and "\n" not in code.meaning, code
+
+
 # Each code's class, written out again so moving a code to another class fails a test.
 EXPECTED_CLASS = {
     "start_failed": 1,
