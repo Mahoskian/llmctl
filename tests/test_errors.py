@@ -148,9 +148,9 @@ def _assert_fails(argv, code, exit_code, monkeypatch, capsys):
     """Run `llmctl argv` as the installed command does; check the code and exit code."""
     seen = []
 
-    def spy(error):
+    def spy(error, as_json=False):
         seen.append(error)
-        console.fail(error)
+        console.fail(error, as_json=as_json)
 
     monkeypatch.setattr(cli, "fail", spy)
     monkeypatch.setattr("sys.argv", ["llmctl", *argv])

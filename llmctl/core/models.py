@@ -9,12 +9,31 @@ from typing import Literal
 
 from pydantic import BaseModel, Field
 
+from .errors import ErrorCode
+
 # Re-exported: commands and core modules have always imported it from here.
 from .errors import LlmctlError as LlmctlError
 
 # stopped: nothing is up.   loading: session is up, server not answering yet.
 # running: answering health checks.   failed: it started and then died.
 State = Literal["stopped", "loading", "running", "failed"]
+
+
+class ErrorDetail(BaseModel):
+    code: ErrorCode
+    message: str
+    # What to do about it; null when there is nothing to add.
+    hint: str | None
+
+
+class ErrorDocument(BaseModel):
+    """What a failing command prints under `--json`, in place of its result."""
+
+    error: ErrorDetail
+
+    @classmethod
+    def of(cls, error: LlmctlError) -> ErrorDocument:
+        return cls(error=ErrorDetail(code=error.code, message=error.message, hint=error.hint))
 
 
 class ModelInfo(BaseModel):
