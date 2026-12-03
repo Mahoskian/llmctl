@@ -32,7 +32,7 @@ from pydantic import BaseModel
 from . import config
 from .errors import ErrorCode
 from .models import AskResult, HarnessEnv, JobList, JobPrune, LlmctlError
-from .tmux import TmuxError, TmuxSession
+from .tmux import TmuxError, TmuxServer, TmuxSession
 
 # Runs the harness, keeps its stderr and exit code, and copies its output to the
 # terminal as well as the file so a detached job can be watched in tmux.
@@ -57,7 +57,7 @@ class Job(BaseModel):
     started_at: datetime
     detached: bool = False
     tmux_session: str | None = None
-    tmux_socket: str | None = None  # of the tmux server that holds the session
+    tmux_server: TmuxServer | None = None  # the one that holds the session
 
 
 def jobs_dir() -> Path:
@@ -198,7 +198,7 @@ def run(job: Job, settings: HarnessEnv, *, detach: bool = False) -> AskResult:
         except TmuxError as exc:
             raise LlmctlError(str(exc), code=ErrorCode.TMUX_FAILED) from exc
         # A later llmctl may talk to another tmux server; prune asks this one.
-        job.tmux_socket = session.socket()
+        job.tmux_server = session.server()
         _save(job)
     else:
         _dir(job.id).mkdir(parents=True, exist_ok=True)
@@ -412,16 +412,16 @@ def _stopped(job_id: str) -> bool:
 
     A detached job also reads as lost when this process's tmux client asks
     another server than the one holding its session (another socket, a private
-    /tmp, no tmux on PATH). Only that server answering without the session
-    shows the job has stopped; a job that did not record the server is kept.
+    /tmp, no tmux on PATH). Only that same server answering without the session
+    shows the job has stopped; otherwise it is kept.
     """
     job = load(job_id)
     if job is None:
         return False
     if not job.tmux_session:
         return True  # a foreground job: it holds no lock, so nothing of it runs
-    return job.tmux_socket is not None and TmuxSession(name=job.tmux_session).missing_from(
-        job.tmux_socket
+    return job.tmux_server is not None and TmuxSession(name=job.tmux_session).missing_from(
+        job.tmux_server
     )
 
 

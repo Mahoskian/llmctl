@@ -23,6 +23,14 @@ class SessionExists(TmuxError):
     """The session is already there: another start got to it first."""
 
 
+class TmuxServer(BaseModel):
+    """One tmux server, told apart from a later one at the same socket path."""
+
+    socket: str  # absolute
+    pid: int
+    started: int  # tmux's start_time, in seconds since the epoch
+
+
 class TmuxSession(BaseModel):
     """One named tmux session. Methods are no-ops when it does not exist."""
 
@@ -45,25 +53,49 @@ class TmuxSession(BaseModel):
         # "=" makes tmux match the name exactly instead of by prefix.
         return self.available() and self._run("has-session", "-t", f"={self.name}").returncode == 0
 
-    def socket(self) -> str | None:
-        """The socket of the tmux server holding the session, or None if it is not found."""
-        result = self._run("display-message", "-p", "-t", f"={self.name}:", "#{socket_path}")
-        return (result.stdout.strip() or None) if result.returncode == 0 else None
+    def server(self) -> TmuxServer | None:
+        """The tmux server holding the session, or None if it is not found."""
+        result = self._run(
+            "display-message", "-p", "-t", f"={self.name}:", "#{pid} #{start_time} #{socket_path}"
+        )
+        try:
+            pid, started, socket = result.stdout.rstrip("\n").split(" ", 2)
+            # tmux gives the path as the server was started with, maybe relative to
+            # where this client runs; a later prune runs elsewhere.
+            return TmuxServer(socket=os.path.abspath(socket), pid=int(pid), started=int(started))
+        except ValueError:
+            return None
 
-    def missing_from(self, socket: str) -> bool:
-        """True only if the tmux server at `socket` answers and has no such session.
+    def missing_from(self, server: TmuxServer) -> bool:
+        """True only if `server` itself answers and has no such session.
 
-        No server there, or tmux failing, proves nothing: the session may be on
-        a server this process cannot reach (a private /tmp, say).
+        No server at its socket, another server there (the socket file was
+        removed and a new server took the path, or a private /tmp has its own),
+        or tmux failing proves nothing: the session may be on a server this
+        process cannot reach.
         """
         if not self.available():
             return False
         listed = subprocess.run(
-            ["tmux", "-S", socket, "list-sessions", "-F", "#{session_name}"],
+            [
+                "tmux",
+                "-S",
+                server.socket,
+                "list-sessions",
+                "-F",
+                "#{pid} #{start_time} #{session_name}",
+            ],
             capture_output=True,
             text=True,
         )
-        return listed.returncode == 0 and self.name not in listed.stdout.splitlines()
+        rows = [line.split(" ", 2) for line in listed.stdout.splitlines()]
+        same = f"{server.pid} {server.started}"
+        return (
+            listed.returncode == 0
+            and bool(rows)
+            and all(len(row) == 3 and " ".join(row[:2]) == same for row in rows)
+            and self.name not in (row[2] for row in rows)
+        )
 
     def create(self, command: Sequence[str]) -> None:
         """Start `command` detached. The session ends when the command exits."""
