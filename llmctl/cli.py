@@ -19,7 +19,7 @@ from typer.core import TyperGroup
 
 from .commands import attach, bench, harness, logs, model, restart, start, status, stop
 from .core.errors import LlmctlError
-from .ui import helptree
+from .ui import console, helptree
 from .ui.console import fail
 
 
@@ -51,7 +51,10 @@ app.add_typer(harness.app, name="harness")
 
 
 def main() -> None:
+    # The option sets this on every parse; cleared first for a failure raised before the
+    # options are parsed, which would otherwise read an earlier in-process run's value.
+    console.json_requested = False
     try:
         app()
     except LlmctlError as exc:
-        fail(exc)
+        fail(exc, as_json=console.json_requested)

@@ -25,7 +25,7 @@ from ..core.models import (
     LlmctlError,
 )
 from ..ui import views
-from ..ui.console import emit
+from ..ui.console import emit, json_option
 
 app = typer.Typer(no_args_is_help=True, help="Open an agent harness against the running server.")
 
@@ -176,7 +176,7 @@ def prune() -> HarnessChange:
 
 @app.command("list")
 def list_command(
-    as_json: bool = typer.Option(False, "--json", help="Machine-readable output."),
+    as_json: bool = json_option(),
 ) -> None:
     """Show the harnesses that can be opened by name."""
     emit(list_(), as_json, views.show_harnesses)
@@ -189,7 +189,7 @@ def run_command(
     host: str | None = typer.Option(None, "--host"),
     tmux: bool = typer.Option(True, "--tmux/--no-tmux", help="Open it in its own tmux session."),
     detach: bool = typer.Option(False, "--detach", "-d", help="Start it without attaching."),
-    as_json: bool = typer.Option(False, "--json", help="Machine-readable output (with -d)."),
+    as_json: bool = json_option("Machine-readable output (with -d)."),
 ) -> None:
     """Open a harness in tmux, in this directory, against the running server.
 
@@ -208,7 +208,7 @@ def run_command(
 @app.command("stop", no_args_is_help=True)
 def stop_command(
     name: str = typer.Argument(..., help="Harness name."),
-    as_json: bool = typer.Option(False, "--json", help="Machine-readable output."),
+    as_json: bool = json_option(),
 ) -> None:
     """Close a harness's tmux session."""
     emit(stop(name), as_json, views.show_harness_stop)
@@ -230,7 +230,7 @@ def ask_command(
     detach: bool = typer.Option(False, "--detach", "-d", help="Start it in tmux and return."),
     port: int | None = typer.Option(None, "--port", "-p"),
     host: str | None = typer.Option(None, "--host"),
-    as_json: bool = typer.Option(False, "--json", help="Machine-readable output."),
+    as_json: bool = json_option(),
 ) -> None:
     """Hand a harness one task and get its answer, with no terminal involved.
 
@@ -257,7 +257,7 @@ def ask_command(
 def result_command(
     job: str = typer.Argument(..., help="Job id, as printed by `ask`."),
     wait: bool = typer.Option(False, "--wait", "-w", help="Block until it has finished."),
-    as_json: bool = typer.Option(False, "--json", help="Machine-readable output."),
+    as_json: bool = json_option(),
 ) -> None:
     """Show where a task stands, and its answer once it has one."""
     outcome = result(job, wait=wait)
@@ -269,7 +269,7 @@ def result_command(
 @app.command("jobs")
 def jobs_command(
     limit: int = typer.Option(20, "--limit", "-n", help="How many to show."),
-    as_json: bool = typer.Option(False, "--json", help="Machine-readable output."),
+    as_json: bool = json_option(),
 ) -> None:
     """List recent tasks, newest first."""
     emit(job_list(limit), as_json, views.show_jobs)
@@ -278,7 +278,7 @@ def jobs_command(
 @app.command("cancel", no_args_is_help=True)
 def cancel_command(
     job: str = typer.Argument(..., help="Job id."),
-    as_json: bool = typer.Option(False, "--json", help="Machine-readable output."),
+    as_json: bool = json_option(),
 ) -> None:
     """Stop a detached task that is still running."""
     emit(cancel(job), as_json, views.show_ask)
@@ -288,7 +288,7 @@ def cancel_command(
 def env_command(
     port: int | None = typer.Option(None, "--port", "-p"),
     host: str | None = typer.Option(None, "--host"),
-    as_json: bool = typer.Option(False, "--json", help="Machine-readable output."),
+    as_json: bool = json_option(),
 ) -> None:
     """Print the variables that point a harness at the server.
 
@@ -301,7 +301,7 @@ def env_command(
 def add_command(
     name: str = typer.Argument(..., help="Name to open it by."),
     command: list[str] = typer.Argument(..., help="Its command; may use {url} {model} {key}."),
-    as_json: bool = typer.Option(False, "--json", help="Machine-readable output."),
+    as_json: bool = json_option(),
 ) -> None:
     """Define a harness: llmctl harness add mine my-agent --url {url} --model {model}"""
     emit(add(name, command), as_json, lambda r: views.show_harness_change(r, "Added"))
@@ -310,7 +310,7 @@ def add_command(
 @app.command("remove", no_args_is_help=True)
 def remove_command(
     name: str = typer.Argument(..., help="Harness name."),
-    as_json: bool = typer.Option(False, "--json", help="Machine-readable output."),
+    as_json: bool = json_option(),
 ) -> None:
     """Remove a harness you defined from the config."""
     emit(remove(name), as_json, lambda r: views.show_harness_change(r, "Removed"))
@@ -318,7 +318,7 @@ def remove_command(
 
 @app.command("prune")
 def prune_command(
-    as_json: bool = typer.Option(False, "--json", help="Machine-readable output."),
+    as_json: bool = json_option(),
 ) -> None:
     """Remove harnesses you defined whose program is not installed."""
     emit(prune(), as_json, lambda r: views.show_harness_change(r, "Pruned"))
