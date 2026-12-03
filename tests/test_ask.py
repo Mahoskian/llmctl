@@ -936,3 +936,28 @@ def test_a_running_text_harness_reports_its_lines_so_far():
         fcntl.flock(lock, fcntl.LOCK_EX)
         running = harness.result("plainrun")
     assert (running.state, running.detail) == ("running", f"2 lines so far; last: {EVENT_LINE}")
+
+
+@pytest.mark.parametrize(
+    ("exit_code", "copied", "meanwhile", "ends_as"),
+    [
+        (0, "", ("running", "0 lines so far"), "failed"),  # no answer copied yet
+        (3, "partial\n", ("running", "1 lines so far; last: partial"), "failed"),
+        (0, "an answer\n", ("done", None), "done"),  # already a success, as before
+    ],
+)
+def test_a_text_job_with_an_exit_code_is_running_until_over_unless_already_a_success(
+    exit_code, copied, meanwhile, ends_as
+):
+    # The wrapper has written its exit code while tee may still be copying the output.
+    folder = _job_folder("copying", exit_code=exit_code)
+    job = jobs.load("copying").model_copy(update={"output": "text"})
+    (folder / "job.json").write_text(job.model_dump_json())
+    (folder / "out.jsonl").write_text(copied)
+    with open(folder / "lock", "w") as lock:  # the run, still holding it
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        seen = harness.result("copying")
+    assert (seen.state, seen.detail) == meanwhile
+    assert not (folder / "summary.json").exists()  # kept only once the job is over
+    assert harness.result("copying").state == ends_as
+    assert (folder / "summary.json").exists()
