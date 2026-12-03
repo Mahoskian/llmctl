@@ -25,7 +25,7 @@ import subprocess
 import uuid
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import Any
+from typing import Any, Protocol
 
 from pydantic import BaseModel
 
@@ -276,6 +276,55 @@ def _tail(path: Path, lines: int = 5) -> str:
         return ""
 
 
+class OutputFormat(Protocol):
+    """How a harness's headless output is read."""
+
+    def progress(self, output: Path) -> str:
+        """How far a running job has got, from its output so far."""
+        ...
+
+    def finish(self, output: Path, out: AskResult) -> None:
+        """Fill in `out` (its answer, `ok`, ...) from a finished job's output.
+
+        `out.exit_code` is already set.
+        """
+        ...
+
+
+class StreamJson:
+    """One JSON event per line, the last a `result` event (Qwen Code's stream-json)."""
+
+    def progress(self, output: Path) -> str:
+        events = _events(output)
+        said = [text for e in events if e.get("type") == "assistant" and (text := _text(e))]
+        return f"{len(events)} events so far" + (f"; last: {said[-1][:200]}" if said else "")
+
+    def finish(self, output: Path, out: AskResult) -> None:
+        events = _events(output)
+        final = next((e for e in reversed(events) if e.get("type") == "result"), None)
+        if final is not None:
+            out.answer = final.get("result") if isinstance(final.get("result"), str) else None
+            out.session_id = final.get("session_id") or out.session_id
+            out.turns = final.get("num_turns")
+            if isinstance(final.get("duration_ms"), int | float):
+                out.seconds = round(final["duration_ms"] / 1000, 1)
+            usage = final.get("usage") or {}
+            out.input_tokens = usage.get("input_tokens")
+            out.output_tokens = usage.get("output_tokens")
+            out.denials = [
+                str(d.get("tool_name") or d) if isinstance(d, dict) else str(d)
+                for d in final.get("permission_denials") or []
+            ]
+            out.ok = out.exit_code == 0 and not final.get("is_error")
+        elif out.exit_code == 0 and not events:
+            # A harness that prints plain text rather than events.
+            text = _tail(output, lines=10_000)
+            out.answer, out.ok = text or None, bool(text)
+
+
+FORMATS: dict[str, OutputFormat] = {"stream-json": StreamJson()}
+
+
 def _over(job: Job) -> bool:
     """True once nothing of `job` runs any more, so its output file is complete.
 
@@ -352,16 +401,13 @@ def result(job_id: str) -> AskResult:
     except (OSError, ValueError):
         out.exit_code = None
 
+    reader = FORMATS["stream-json"]
     if out.exit_code is None:
         session = TmuxSession(name=job.tmux_session) if job.tmux_session else None
         in_tmux = session is not None and session.exists()
         if in_tmux or _held(job_id):
             out.tmux_session = session.name if in_tmux else None
-            events = _events(out.output_path)
-            said = [text for e in events if e.get("type") == "assistant" and (text := _text(e))]
-            out.detail = f"{len(events)} events so far" + (
-                f"; last: {said[-1][:200]}" if said else ""
-            )
+            out.detail = reader.progress(out.output_path)
         else:
             out.state = "lost"
             out.detail = (
@@ -369,25 +415,7 @@ def result(job_id: str) -> AskResult:
             )
         return out
 
-    events = _events(out.output_path)
-    final = next((e for e in reversed(events) if e.get("type") == "result"), None)
-    if final is not None:
-        out.answer = final.get("result") if isinstance(final.get("result"), str) else None
-        out.session_id = final.get("session_id") or out.session_id
-        out.turns = final.get("num_turns")
-        if isinstance(final.get("duration_ms"), int | float):
-            out.seconds = round(final["duration_ms"] / 1000, 1)
-        usage = final.get("usage") or {}
-        out.input_tokens, out.output_tokens = usage.get("input_tokens"), usage.get("output_tokens")
-        out.denials = [
-            str(d.get("tool_name") or d) if isinstance(d, dict) else str(d)
-            for d in final.get("permission_denials") or []
-        ]
-        out.ok = out.exit_code == 0 and not final.get("is_error")
-    elif out.exit_code == 0 and not events:
-        # A harness that prints plain text rather than events.
-        text = _tail(out.output_path, lines=10_000)
-        out.answer, out.ok = text or None, bool(text)
+    reader.finish(out.output_path, out)
     out.state = "done" if out.ok else "failed"
     if not out.ok:
         out.detail = _tail(folder / "err.log") or f"exit code {out.exit_code}, no answer"
