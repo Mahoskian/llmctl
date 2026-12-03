@@ -1,0 +1,159 @@
+"""Configuration: which llama-server to run and which models it can serve.
+
+Lives in one TOML file so adding a model never means touching code. The file is
+written with working defaults the first time it is needed.
+"""
+
+from __future__ import annotations
+
+import os
+import shutil
+import tomllib
+from pathlib import Path
+
+from pydantic import BaseModel, Field
+
+DEFAULT_CONFIG = """\
+# llmctl configuration. Paths may use ~.
+
+# The llama-server binary: a path, or a name to look up on PATH.
+# The LLMCTL_SERVER environment variable overrides it.
+server = "llama-server"
+host = "127.0.0.1"
+port = 8080
+
+# Name of the tmux session the server runs in.
+session = "llmctl"
+
+# VRAM (MiB) llama-server leaves free when it decides how much of a model goes
+# on the GPU. Too little and a long prompt can crash the server mid-run.
+headroom = 1024
+
+# Models: add them with `llmctl model add` or `llmctl model scan --add`, or by
+# hand:
+#
+# [models.mymodel]
+# file = "~/models/MyModel-Q6_K.gguf"
+# mmproj = "~/models/mmproj-MyModel.gguf"   # optional, for vision
+# ctx = 65536
+# args = ["--temp", "1.0"]                   # extra llama-server flags
+"""
+
+
+class Model(BaseModel):
+    file: Path
+    mmproj: Path | None = None
+    ctx: int = 65536
+    args: list[str] = Field(default_factory=list)
+
+
+class Harness(BaseModel):
+    """An agent harness: how to open it, and how to hand it one task.
+
+    Placeholders are filled in at launch: `{url}`, `{model}` and `{key}`
+    everywhere; `{approval}`, `{session}` and `{worktree}` in the headless parts.
+    """
+
+    # Opens it interactively.
+    command: list[str]
+    # Added to `command` for a headless run (one prompt in, events out). None
+    # means the harness cannot be driven that way. The prompt goes last.
+    ask: list[str] | None = None
+    # Added to a headless run to name a new conversation, or continue one.
+    new_session: list[str] = Field(default_factory=list)
+    resume: list[str] = Field(default_factory=list)
+    # Added to make the harness work in its own git worktree.
+    worktree: list[str] = Field(default_factory=list)
+    # Values `{approval}` may take: how much it may do without asking.
+    approvals: list[str] = Field(default_factory=list)
+
+
+# Known harnesses, usable without any config. A [harnesses.<name>] table in the
+# config file overrides one of these or adds another.
+BUILTIN_HARNESSES: dict[str, Harness] = {
+    "qwen": Harness(
+        command=[
+            "qwen",
+            "--auth-type",
+            "openai",
+            "--openai-base-url",
+            "{url}",
+            "--openai-api-key",
+            "{key}",
+            "--model",
+            "{model}",
+        ],  # fmt: skip
+        ask=["--output-format", "stream-json", "--approval-mode", "{approval}"],
+        new_session=["--session-id", "{session}"],
+        resume=["--resume", "{session}"],
+        worktree=["--worktree", "{worktree}"],
+        approvals=["plan", "default", "auto-edit", "yolo"],
+    ),
+    "aider": Harness(
+        command=[
+            "aider",
+            "--model",
+            "openai/{model}",
+            "--openai-api-base",
+            "{url}",
+            "--openai-api-key",
+            "{key}",
+        ],  # fmt: skip
+    ),
+}
+
+
+class Config(BaseModel):
+    server: Path
+    host: str = "127.0.0.1"
+    port: int = 8080
+    headroom: int = 1024
+    session: str = "llmctl"
+    models: dict[str, Model] = Field(default_factory=dict)
+    harnesses: dict[str, Harness] = Field(default_factory=dict)
+
+
+def config_path() -> Path:
+    base = os.environ.get("XDG_CONFIG_HOME") or "~/.config"
+    return Path(base).expanduser() / "llmctl" / "config.toml"
+
+
+def state_dir() -> Path:
+    """Where the log and the record of the running server live."""
+    base = os.environ.get("XDG_STATE_HOME") or "~/.local/state"
+    return Path(base).expanduser() / "llmctl"
+
+
+def parse_raw(text: str) -> Config:
+    """The config exactly as the file states it, with no built-ins merged in."""
+    return Config.model_validate(tomllib.loads(text))
+
+
+def resolve_server(server: Path) -> Path:
+    """Where llama-server is: $LLMCTL_SERVER if set, else the configured value.
+    A bare name is looked up on PATH (and kept as is when not found there)."""
+    server = Path(os.environ.get("LLMCTL_SERVER") or server).expanduser()
+    if len(server.parts) == 1:
+        return Path(shutil.which(server.name) or server)
+    return server
+
+
+def parse(text: str) -> Config:
+    cfg = parse_raw(text)
+    cfg.server = resolve_server(cfg.server)
+    for model in cfg.models.values():
+        model.file = model.file.expanduser()
+        if model.mmproj is not None:
+            model.mmproj = model.mmproj.expanduser()
+    builtins = {name: harness.model_copy(deep=True) for name, harness in BUILTIN_HARNESSES.items()}
+    cfg.harnesses = {**builtins, **cfg.harnesses}
+    return cfg
+
+
+def load(path: Path | None = None) -> Config:
+    """Read the config, creating it with defaults if it does not exist yet."""
+    path = path or config_path()
+    if not path.exists():
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(DEFAULT_CONFIG)
+    return parse(path.read_text())

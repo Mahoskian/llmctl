@@ -1,0 +1,296 @@
+"""Tasks handed to a harness: run one, and read back what it produced.
+
+Each task gets a directory under the state dir:
+
+    job.json     what was asked, where, and with which command
+    out.jsonl    the harness's output, one JSON event per line as it happens
+    err.log      its stderr
+    exit         its exit code, written when it ends
+
+A foreground task and a detached one write the same files, so `result` reads
+both the same way, and a task can be read back long after it ran.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import secrets
+import subprocess
+import uuid
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any
+
+from pydantic import BaseModel
+
+from . import config
+from .models import AskResult, HarnessEnv, JobList, LlmctlError
+from .tmux import TmuxError, TmuxSession
+
+# Runs the harness, keeps its stderr and exit code, and copies its output to the
+# terminal as well as the file so a detached job can be watched in tmux.
+WRAPPER = '{ "$@" 2>"$LLMCTL_ERR"; echo $? >"$LLMCTL_EXIT"; } | tee "$LLMCTL_OUT"'
+
+
+class Job(BaseModel):
+    id: str
+    harness: str
+    prompt: str
+    cwd: str
+    command: list[str]
+    session_id: str | None = None
+    approval: str | None = None
+    worktree: str | None = None
+    started_at: datetime
+    detached: bool = False
+    tmux_session: str | None = None
+
+
+def jobs_dir() -> Path:
+    return config.state_dir() / "jobs"
+
+
+def _dir(job_id: str) -> Path:
+    return jobs_dir() / job_id
+
+
+def load(job_id: str) -> Job | None:
+    try:
+        return Job.model_validate_json((_dir(job_id) / "job.json").read_text())
+    except (OSError, ValueError):
+        return None
+
+
+def build(
+    name: str,
+    prompt: str,
+    settings: HarnessEnv,
+    *,
+    resume: str | None = None,
+    approval: str | None = None,
+    worktree: str | None = None,
+    extra: list[str] | None = None,
+) -> Job:
+    """Work out the headless command for `prompt`, without running it."""
+    cfg = config.load()
+    harness = cfg.harnesses.get(name)
+    if harness is None:
+        known = ", ".join(cfg.harnesses) or "none"
+        raise LlmctlError(f"unknown harness '{name}' (known: {known})")
+    if harness.ask is None:
+        raise LlmctlError(
+            f"harness '{name}' has no headless mode configured (it needs an 'ask' setting)"
+        )
+    if not prompt.strip():
+        raise LlmctlError("nothing to ask: the prompt is empty")
+    if approval is None:
+        approval = "auto-edit" if "auto-edit" in harness.approvals else None
+    elif harness.approvals and approval not in harness.approvals:
+        raise LlmctlError(
+            f"harness '{name}' has no approval mode '{approval}' "
+            f"(it has: {', '.join(harness.approvals)})"
+        )
+    if worktree and not harness.worktree:
+        raise LlmctlError(f"harness '{name}' has no worktree support configured")
+
+    cwd = os.getcwd()
+    if resume:
+        earlier = load(resume)
+        if earlier is not None:  # a job id: continue its conversation, where it ran
+            if earlier.session_id is None:
+                raise LlmctlError(f"job {resume} has no conversation to resume")
+            session_id, cwd = earlier.session_id, earlier.cwd
+        else:
+            session_id = resume  # the harness's own session id
+        session_args = harness.resume
+    else:
+        session_id = str(uuid.uuid4()) if harness.new_session else None
+        session_args = harness.new_session
+
+    parts = [*harness.command, *harness.ask, *session_args]
+    if worktree:
+        parts += harness.worktree
+    values = {
+        "url": settings.url,
+        "model": settings.model,
+        "key": settings.variables["OPENAI_API_KEY"],
+        "approval": approval or "",
+        "session": session_id or "",
+        "worktree": worktree or "",
+    }
+    try:
+        command = [word.format(**values) for word in parts]
+    except (KeyError, IndexError, ValueError) as exc:
+        raise LlmctlError(f"harness '{name}' has a bad placeholder: {exc}") from exc
+    command += [*(extra or []), prompt]
+    return Job(
+        id=secrets.token_hex(3),
+        harness=name,
+        prompt=prompt,
+        cwd=cwd,
+        command=command,
+        session_id=session_id,
+        approval=approval,
+        worktree=worktree,
+        started_at=datetime.now(UTC),
+    )
+
+
+def _paths(job_id: str) -> dict[str, str]:
+    folder = _dir(job_id)
+    return {
+        "LLMCTL_OUT": str(folder / "out.jsonl"),
+        "LLMCTL_ERR": str(folder / "err.log"),
+        "LLMCTL_EXIT": str(folder / "exit"),
+    }
+
+
+def _save(job: Job) -> None:
+    folder = _dir(job.id)
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / "job.json").write_text(job.model_dump_json(indent=2))
+
+
+def run(job: Job, settings: HarnessEnv, *, detach: bool = False) -> AskResult:
+    """Run `job`: to completion, or detached in its own tmux session."""
+    if not Path(job.cwd).is_dir():
+        raise LlmctlError(f"directory not found: {job.cwd}")
+    env = {**settings.variables, **_paths(job.id)}
+    wrapped = ["sh", "-c", WRAPPER, "sh", *job.command]
+    if detach:
+        session = TmuxSession(name=f"{config.load().session}-job-{job.id}")
+        job.detached, job.tmux_session = True, session.name
+        _save(job)
+        try:
+            session.create_interactive(wrapped, cwd=job.cwd, env=env)
+        except TmuxError as exc:
+            raise LlmctlError(str(exc)) from exc
+    else:
+        _save(job)
+        subprocess.run(
+            wrapped, cwd=job.cwd, env={**os.environ, **env}, stdout=subprocess.DEVNULL, check=False
+        )
+    return result(job.id)
+
+
+def _events(path: Path) -> list[dict[str, Any]]:
+    """The JSON events in `path`; lines that are not JSON objects are skipped."""
+    events = []
+    try:
+        for line in path.read_text(errors="replace").splitlines():
+            try:
+                event = json.loads(line)
+            except ValueError:
+                continue
+            if isinstance(event, dict):
+                events.append(event)
+    except OSError:
+        pass
+    return events
+
+
+def _text(event: dict[str, Any]) -> str:
+    """The visible text of an assistant event."""
+    content = (event.get("message") or {}).get("content")
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        return "".join(p.get("text", "") for p in content if isinstance(p, dict)).strip()
+    return ""
+
+
+def _tail(path: Path, lines: int = 5) -> str:
+    try:
+        return "\n".join(path.read_text(errors="replace").strip().splitlines()[-lines:])
+    except OSError:
+        return ""
+
+
+def result(job_id: str) -> AskResult:
+    """Where `job_id` stands, read from its files."""
+    job = load(job_id)
+    if job is None:
+        raise LlmctlError(f"unknown job '{job_id}' (see 'llmctl harness jobs')")
+    folder = _dir(job_id)
+    out = AskResult(
+        job=job.id,
+        harness=job.harness,
+        state="running",
+        session_id=job.session_id,
+        prompt=job.prompt,
+        cwd=job.cwd,
+        approval=job.approval,
+        worktree=job.worktree,
+        started_at=job.started_at,
+        output_path=folder / "out.jsonl",
+    )
+    events = _events(out.output_path)
+    try:
+        out.exit_code = int((folder / "exit").read_text().strip())
+    except (OSError, ValueError):
+        out.exit_code = None
+
+    if out.exit_code is None:
+        session = TmuxSession(name=job.tmux_session) if job.tmux_session else None
+        if session is not None and session.exists():
+            out.tmux_session = session.name
+            said = [text for e in events if e.get("type") == "assistant" and (text := _text(e))]
+            out.detail = f"{len(events)} events so far" + (
+                f"; last: {said[-1][:200]}" if said else ""
+            )
+        else:
+            out.state = "lost"
+            out.detail = (
+                "it ended without reporting an exit code (killed, or the machine restarted)"
+            )
+        return out
+
+    final = next((e for e in reversed(events) if e.get("type") == "result"), None)
+    if final is not None:
+        out.answer = final.get("result") if isinstance(final.get("result"), str) else None
+        out.session_id = final.get("session_id") or out.session_id
+        out.turns = final.get("num_turns")
+        if isinstance(final.get("duration_ms"), int | float):
+            out.seconds = round(final["duration_ms"] / 1000, 1)
+        usage = final.get("usage") or {}
+        out.input_tokens, out.output_tokens = usage.get("input_tokens"), usage.get("output_tokens")
+        out.denials = [
+            str(d.get("tool_name") or d) if isinstance(d, dict) else str(d)
+            for d in final.get("permission_denials") or []
+        ]
+        out.ok = out.exit_code == 0 and not final.get("is_error")
+    elif out.exit_code == 0 and not events:
+        # A harness that prints plain text rather than events.
+        text = _tail(out.output_path, lines=10_000)
+        out.answer, out.ok = text or None, bool(text)
+    out.state = "done" if out.ok else "failed"
+    if not out.ok:
+        out.detail = _tail(folder / "err.log") or f"exit code {out.exit_code}, no answer"
+    return out
+
+
+def listing(limit: int = 20) -> JobList:
+    """The most recent jobs, newest first."""
+    found = []
+    try:
+        ids = [p.name for p in jobs_dir().iterdir() if (p / "job.json").exists()]
+    except OSError:
+        ids = []
+    for job_id in ids:
+        try:
+            found.append(result(job_id))
+        except LlmctlError:
+            continue
+    found.sort(key=lambda r: r.started_at, reverse=True)
+    return JobList(jobs=found[:limit])
+
+
+def cancel(job_id: str) -> AskResult:
+    """Stop a detached job that is still running."""
+    job = load(job_id)
+    if job is None:
+        raise LlmctlError(f"unknown job '{job_id}' (see 'llmctl harness jobs')")
+    if job.tmux_session:
+        TmuxSession(name=job.tmux_session).kill()
+    return result(job_id)

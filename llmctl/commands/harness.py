@@ -1,0 +1,317 @@
+"""`llmctl harness` -- agent harnesses pointed at the server.
+
+list, run, stop, ask, result, jobs, cancel, env, add, remove, prune.
+"""
+
+from __future__ import annotations
+
+import os
+import shutil
+import time
+
+import typer
+
+from ..core import config, harnesses, jobs, server
+from ..core.controller import Controller
+from ..core.models import (
+    AskResult,
+    HarnessChange,
+    HarnessEnv,
+    HarnessList,
+    HarnessSession,
+    HarnessStop,
+    JobList,
+    LlmctlError,
+)
+from ..ui import views
+from ..ui.console import emit
+
+app = typer.Typer(no_args_is_help=True, help="Open an agent harness against the running server.")
+
+# Everything after the first positional belongs to the harness, flags included.
+PASS_THROUGH = {"allow_interspersed_args": False, "ignore_unknown_options": True}
+
+
+def env(*, host: str | None = None, port: int | None = None) -> HarnessEnv:
+    """The variables an OpenAI-compatible tool needs to talk to the server."""
+    status = Controller(config.load()).status(host=host, port=port)
+    if status.state == "stopped":
+        raise LlmctlError(f"no server is running at {status.url}; start one with 'llmctl start'")
+    model = server.model_id(status.url) or status.model or "local"
+    base = f"{status.url}/v1"
+    return HarnessEnv(
+        url=base,
+        model=model,
+        variables={
+            "OPENAI_BASE_URL": base,
+            "OPENAI_API_BASE": base,  # the older spelling some tools still read
+            "OPENAI_API_KEY": "llmctl",  # llama-server does not check it; tools want one set
+            "OPENAI_MODEL": model,
+        },
+    )
+
+
+def list_() -> HarnessList:
+    """The harnesses `run` can open by name: installed or not, open or not."""
+    return harnesses.listing()
+
+
+def resolve(argv: list[str], settings: HarnessEnv) -> list[str]:
+    """The command `run` would execute for `argv`."""
+    return harnesses.resolve(argv, settings)[1]
+
+
+def run(
+    argv: list[str],
+    *,
+    host: str | None = None,
+    port: int | None = None,
+    tmux: bool = True,
+    attach: bool = True,
+) -> HarnessSession | None:
+    """Open a harness against the running server.
+
+    `argv` is a harness name plus extra arguments for it (`["qwen"]`), or any
+    command (`["python", "agent.py"]`).
+
+    By default it opens in its own tmux session (deep scrollback, survives the
+    terminal closing) in the current directory, and attaches to it; an already
+    open session is attached to instead of started twice. With `attach` off the
+    session is returned without taking over the terminal. With `tmux` off the
+    harness replaces this process and nothing is returned.
+    """
+    if not argv:
+        raise LlmctlError("nothing to run: give a harness name or a command")
+    settings = env(host=host, port=port)
+    name, command = harnesses.resolve(argv, settings)
+    if not tmux:
+        if shutil.which(command[0]) is None:
+            raise LlmctlError(f"command not found: {command[0]}")
+        os.environ.update(settings.variables)
+        os.execvp(command[0], command)
+        return None
+    session = harnesses.open_session(name, command, settings)
+    if attach:
+        harnesses.session_for(config.load(), name).attach()
+    return session
+
+
+def stop(name: str) -> HarnessStop:
+    """Close a harness's tmux session."""
+    return harnesses.stop(name)
+
+
+def ask(
+    name: str,
+    prompt: str,
+    *,
+    resume: str | None = None,
+    approval: str | None = None,
+    worktree: str | None = None,
+    detach: bool = False,
+    extra: list[str] | None = None,
+    host: str | None = None,
+    port: int | None = None,
+) -> AskResult:
+    """Hand one task to a harness, with no terminal involved.
+
+    Runs in the current directory until the harness finishes and returns its
+    answer. `resume` continues an earlier conversation: give a job id (it then
+    runs where that job ran) or the harness's own session id. `approval` sets
+    how much it may do unasked; the default lets it edit files but not run
+    shell commands. `worktree` makes it work in a git worktree of that name.
+    With `detach` it starts in tmux and returns at once with state "running";
+    read it later with `result()`.
+    """
+    settings = env(host=host, port=port)
+    job = jobs.build(
+        name, prompt, settings, resume=resume, approval=approval, worktree=worktree, extra=extra
+    )
+    if shutil.which(job.command[0]) is None:
+        raise LlmctlError(f"command not found: {job.command[0]}")
+    return jobs.run(job, settings, detach=detach)
+
+
+def result(job: str, *, wait: bool = False, timeout: float = 3600.0) -> AskResult:
+    """Where a task stands. With `wait`, block until it is no longer running."""
+    began = time.monotonic()
+    current = jobs.result(job)
+    while wait and current.state == "running" and time.monotonic() - began < timeout:
+        time.sleep(2)
+        current = jobs.result(job)
+    return current
+
+
+def job_list(limit: int = 20) -> JobList:
+    """Recent tasks, newest first."""
+    return jobs.listing(limit)
+
+
+def cancel(job: str) -> AskResult:
+    """Stop a detached task that is still running."""
+    return jobs.cancel(job)
+
+
+def add(name: str, command: list[str]) -> HarnessChange:
+    """Define a harness in the config."""
+    return harnesses.add(name, command)
+
+
+def remove(name: str) -> HarnessChange:
+    """Remove a config-defined harness."""
+    return harnesses.remove(name)
+
+
+def prune() -> HarnessChange:
+    """Remove config-defined harnesses whose program is not installed."""
+    return harnesses.prune()
+
+
+@app.command("list")
+def list_command(
+    as_json: bool = typer.Option(False, "--json", help="Machine-readable output."),
+) -> None:
+    """Show the harnesses that can be opened by name."""
+    emit(list_(), as_json, views.show_harnesses)
+
+
+@app.command("run", no_args_is_help=True, context_settings=PASS_THROUGH)
+def run_command(
+    argv: list[str] = typer.Argument(None, help="A harness name (see `list`) or a command."),
+    port: int | None = typer.Option(None, "--port", "-p"),
+    host: str | None = typer.Option(None, "--host"),
+    tmux: bool = typer.Option(True, "--tmux/--no-tmux", help="Open it in its own tmux session."),
+    detach: bool = typer.Option(False, "--detach", "-d", help="Start it without attaching."),
+    as_json: bool = typer.Option(False, "--json", help="Machine-readable output (with -d)."),
+) -> None:
+    """Open a harness in tmux, in this directory, against the running server.
+
+    llmctl harness run qwen            a configured harness, by name
+    llmctl harness run qwen -p "hi"    extra arguments go to the harness
+    llmctl harness run -- my-agent     any other command, with the variables set
+
+    Options for llmctl itself go before the harness name. Detach with Ctrl-b d;
+    running it again re-attaches.
+    """
+    result = run(argv or [], host=host, port=port, tmux=tmux, attach=not detach)
+    if result is not None:
+        emit(result, as_json, views.show_harness_session)
+
+
+@app.command("stop", no_args_is_help=True)
+def stop_command(
+    name: str = typer.Argument(..., help="Harness name."),
+    as_json: bool = typer.Option(False, "--json", help="Machine-readable output."),
+) -> None:
+    """Close a harness's tmux session."""
+    emit(stop(name), as_json, views.show_harness_stop)
+
+
+@app.command("ask", no_args_is_help=True)
+def ask_command(
+    name: str = typer.Argument(..., help="Harness name."),
+    prompt: str = typer.Argument(..., help="The task, as one quoted argument."),
+    resume: str | None = typer.Option(
+        None, "--resume", "-r", help="Continue a conversation: a job id or a session id."
+    ),
+    approval: str | None = typer.Option(
+        None, "--approval", help="What it may do unasked, e.g. plan, auto-edit, yolo."
+    ),
+    worktree: str | None = typer.Option(
+        None, "--worktree", help="Work in a git worktree of this name instead of in place."
+    ),
+    detach: bool = typer.Option(False, "--detach", "-d", help="Start it in tmux and return."),
+    port: int | None = typer.Option(None, "--port", "-p"),
+    host: str | None = typer.Option(None, "--host"),
+    as_json: bool = typer.Option(False, "--json", help="Machine-readable output."),
+) -> None:
+    """Hand a harness one task and get its answer, with no terminal involved.
+
+    llmctl harness ask qwen "add tests for calc.py"
+    llmctl harness ask qwen -r <job> "now fix the failing one"
+    llmctl harness ask qwen -d "long task"     then: llmctl harness result <job>
+    """
+    outcome = ask(
+        name,
+        prompt,
+        resume=resume,
+        approval=approval,
+        worktree=worktree,
+        detach=detach,
+        host=host,
+        port=port,
+    )
+    emit(outcome, as_json, views.show_ask)
+    if outcome.state in ("failed", "lost"):
+        raise typer.Exit(1)
+
+
+@app.command("result", no_args_is_help=True)
+def result_command(
+    job: str = typer.Argument(..., help="Job id, as printed by `ask`."),
+    wait: bool = typer.Option(False, "--wait", "-w", help="Block until it has finished."),
+    as_json: bool = typer.Option(False, "--json", help="Machine-readable output."),
+) -> None:
+    """Show where a task stands, and its answer once it has one."""
+    outcome = result(job, wait=wait)
+    emit(outcome, as_json, views.show_ask)
+    if outcome.state in ("failed", "lost"):
+        raise typer.Exit(1)
+
+
+@app.command("jobs")
+def jobs_command(
+    limit: int = typer.Option(20, "--limit", "-n", help="How many to show."),
+    as_json: bool = typer.Option(False, "--json", help="Machine-readable output."),
+) -> None:
+    """List recent tasks, newest first."""
+    emit(job_list(limit), as_json, views.show_jobs)
+
+
+@app.command("cancel", no_args_is_help=True)
+def cancel_command(
+    job: str = typer.Argument(..., help="Job id."),
+    as_json: bool = typer.Option(False, "--json", help="Machine-readable output."),
+) -> None:
+    """Stop a detached task that is still running."""
+    emit(cancel(job), as_json, views.show_ask)
+
+
+@app.command("env")
+def env_command(
+    port: int | None = typer.Option(None, "--port", "-p"),
+    host: str | None = typer.Option(None, "--host"),
+    as_json: bool = typer.Option(False, "--json", help="Machine-readable output."),
+) -> None:
+    """Print the variables that point a harness at the server.
+
+    Load them into your shell with: eval "$(llmctl harness env)"
+    """
+    emit(env(host=host, port=port), as_json, views.show_env)
+
+
+@app.command("add", no_args_is_help=True, context_settings=PASS_THROUGH)
+def add_command(
+    name: str = typer.Argument(..., help="Name to open it by."),
+    command: list[str] = typer.Argument(..., help="Its command; may use {url} {model} {key}."),
+    as_json: bool = typer.Option(False, "--json", help="Machine-readable output."),
+) -> None:
+    """Define a harness: llmctl harness add mine my-agent --url {url} --model {model}"""
+    emit(add(name, command), as_json, lambda r: views.show_harness_change(r, "Added"))
+
+
+@app.command("remove", no_args_is_help=True)
+def remove_command(
+    name: str = typer.Argument(..., help="Harness name."),
+    as_json: bool = typer.Option(False, "--json", help="Machine-readable output."),
+) -> None:
+    """Remove a harness you defined from the config."""
+    emit(remove(name), as_json, lambda r: views.show_harness_change(r, "Removed"))
+
+
+@app.command("prune")
+def prune_command(
+    as_json: bool = typer.Option(False, "--json", help="Machine-readable output."),
+) -> None:
+    """Remove harnesses you defined whose program is not installed."""
+    emit(prune(), as_json, lambda r: views.show_harness_change(r, "Pruned"))
