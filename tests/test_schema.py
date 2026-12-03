@@ -1,4 +1,8 @@
-"""`llmctl schema`: every command's --json output, the error document and the exit codes."""
+"""`llmctl schema`: every command's --json output, the error document and the exit codes.
+
+That each real --json result matches the schema is checked for every test by the
+`json_output_matches_the_schema` fixture in conftest.py.
+"""
 
 from __future__ import annotations
 
@@ -7,6 +11,7 @@ from importlib.metadata import version
 
 import jsonschema
 import typer
+from conftest import schema_problem
 from typer.testing import CliRunner
 
 from llmctl import cli
@@ -75,6 +80,18 @@ def test_the_error_document_and_exit_codes_are_those_llmctl_uses():
         (5, "environment"),
     ]
     assert [entry.meaning for entry in document.exit_codes] == [c.meaning for c in ExitCode]
+
+
+def test_output_that_does_not_match_is_caught():
+    # The conftest check every test runs under, shown to fail when it should.
+    document = json.loads(schema.run().model_dump_json())
+    assert schema_problem(document, "stop", json.dumps({"was_running": True})) is not None
+    assert schema_problem(document, "attach", "{}") is not None
+    assert schema_problem(document, "no such", "{}") is not None
+    made_up = {"error": {"code": "made_up", "message": "x", "hint": None}}
+    assert schema_problem(document, None, json.dumps(made_up)) is not None
+    ok = {"was_running": True, "forced": False, "model": None}
+    assert schema_problem(document, "stop", json.dumps(ok)) is None
 
 
 def test_a_command_added_later_is_picked_up_without_a_list_to_keep():
