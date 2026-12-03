@@ -10,10 +10,11 @@ from pathlib import Path
 import pytest
 
 from llmctl import cli
-from llmctl.commands import restart, start
+from llmctl.commands import harness, restart, start
 from llmctl.core import config, harnesses, jobs
 from llmctl.core.errors import ErrorCode, ExitCode
 from llmctl.core.models import LlmctlError
+from llmctl.core.tmux import SessionExists, TmuxError, TmuxSession
 from llmctl.ui import console
 
 PACKAGE = Path(__file__).parent.parent / "llmctl"
@@ -119,6 +120,68 @@ def _assert_fails(argv, code, exit_code, monkeypatch, capsys):
     assert exit_info.value.code == exit_code
     err = capsys.readouterr().err
     assert err.startswith("error: ") and "Traceback" not in err
+
+
+@needs_tmux
+def test_a_start_that_loses_the_race_reports_already_running(fake, monkeypatch, capsys):
+    real_create = TmuxSession.create
+
+    def racing(self, command):
+        real_create(self, ["sleep", "60"])  # another start creates the session first
+        real_create(self, command)
+
+    monkeypatch.setattr(TmuxSession, "create", racing)
+    _assert_fails(["start", "good", "--no-wait"], "already_running", 4, monkeypatch, capsys)
+
+
+@needs_tmux
+def test_a_harness_run_that_loses_the_race_reports_already_running(fake, tmp_path, monkeypatch):
+    start.run("good", timeout=20)
+    monkeypatch.chdir(tmp_path)
+    real_create = TmuxSession.create_interactive
+
+    def racing(self, command, **kwargs):
+        real_create(self, ["sleep", "60"], **kwargs)  # another run opens it first
+        real_create(self, command, **kwargs)
+
+    monkeypatch.setattr(TmuxSession, "create_interactive", racing)
+    assert _code(lambda: harness.run(["sleep", "30"], attach=False)) == "already_running"
+
+
+@needs_tmux
+@pytest.mark.parametrize("interactive", [False, True])
+def test_tmux_tells_a_session_another_start_made_and_leaves_it(
+    fake, tmp_path, monkeypatch, interactive
+):
+    # The race itself: the session appears after the check and before new-session.
+    session = TmuxSession(name=config.load().session)
+    session.create(["sleep", "60"])
+    real_exists = TmuxSession.exists
+    answers = [False]  # the check before new-session misses it
+    monkeypatch.setattr(
+        TmuxSession, "exists", lambda self: answers.pop() if answers else real_exists(self)
+    )
+    with pytest.raises(SessionExists):
+        if interactive:
+            session.create_interactive(["sleep", "30"], cwd=str(tmp_path), env={})
+        else:
+            session.create(["sleep", "30"])
+    assert real_exists(session)  # the winner's session is not killed
+
+
+@needs_tmux
+def test_a_tmux_failure_that_is_not_a_race_is_tmux_failed(fake, monkeypatch, capsys):
+    def broken(self, command):
+        raise TmuxError("server exited unexpectedly")
+
+    monkeypatch.setattr(TmuxSession, "create", broken)
+    _assert_fails(["start", "good", "--no-wait"], "tmux_failed", 5, monkeypatch, capsys)
+
+
+@needs_tmux
+def test_a_server_already_running_exits_4(fake, monkeypatch, capsys):
+    start.run("good", wait=False)
+    _assert_fails(["start", "good", "--no-wait"], "already_running", 4, monkeypatch, capsys)
 
 
 def test_the_error_line_shows_the_hint_as_written(capsys):

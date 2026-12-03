@@ -19,7 +19,7 @@ from .models import (
     HarnessStop,
     LlmctlError,
 )
-from .tmux import TmuxError, TmuxSession
+from .tmux import SessionExists, TmuxError, TmuxSession
 
 PLACEHOLDERS = "{url}, {model}, {key}"
 
@@ -92,6 +92,12 @@ def open_session(name: str, command: list[str], settings: HarnessEnv) -> Harness
         raise LlmctlError(f"command not found: {command[0]}", code=ErrorCode.COMMAND_NOT_FOUND)
     try:
         session.create_interactive(command, cwd=cwd, env=settings.variables)
+    except SessionExists as exc:  # another run opened it since the check above
+        raise LlmctlError(
+            f"harness '{name}' is already open in tmux",
+            code=ErrorCode.ALREADY_RUNNING,
+            hint=f"attach with 'llmctl harness run {name}'",
+        ) from exc
     except TmuxError as exc:
         raise LlmctlError(str(exc), code=ErrorCode.TMUX_FAILED) from exc
     return HarnessSession(name=name, session=session.name, command=command, cwd=cwd, created=True)
