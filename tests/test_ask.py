@@ -2,20 +2,64 @@
 
 from __future__ import annotations
 
+import contextlib
+import fcntl
 import json
+import os
 import shutil
+import signal
+import subprocess
+import sys
 import time
+from concurrent.futures import ThreadPoolExecutor
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
 
 import pytest
 from typer.testing import CliRunner
 
+from llmctl import cli
 from llmctl.cli import app
 from llmctl.commands import harness, start, status
-from llmctl.core import jobs
-from llmctl.core.models import AskResult, LlmctlError
+from llmctl.core import config, jobs
+from llmctl.core.errors import ErrorCode
+from llmctl.core.models import AskResult, HarnessEnv, LlmctlError
+from llmctl.core.tmux import TmuxServer, TmuxSession
+from llmctl.ui import views
 
 pytestmark = pytest.mark.skipif(shutil.which("tmux") is None, reason="tmux is not installed")
 runner = CliRunner()
+
+
+def _job_folder(
+    job_id: str,
+    *,
+    days_ago: float = 0,
+    exit_code: int | None = None,
+    tmux_session=None,
+    tmux_server=None,
+    boot=None,
+) -> Path:
+    """A job's folder as a run leaves it, for a job started `days_ago` days back."""
+    folder = jobs.jobs_dir() / job_id
+    folder.mkdir(parents=True)
+    job = jobs.Job(
+        id=job_id,
+        harness="agent",
+        prompt="hi",
+        cwd=str(folder),
+        command=["x"],
+        started_at=datetime.now(UTC) - timedelta(days=days_ago),
+        detached=tmux_session is not None,
+        tmux_session=tmux_session,
+        tmux_server=tmux_server,
+        boot=boot,
+    )
+    (folder / "job.json").write_text(job.model_dump_json())
+    (folder / "out.jsonl").write_text(json.dumps({"type": "result", "result": "an answer"}) + "\n")
+    if exit_code is not None:
+        (folder / "exit").write_text(f"{exit_code}\n")
+    return folder
 
 
 @pytest.fixture
@@ -117,6 +161,458 @@ def test_detached_task_reports_progress_and_can_be_cancelled(served):
     cancelled = harness.cancel(started.job)
     assert cancelled.state == "lost"  # killed before it could report an exit code
     assert status.run().state == "running"  # the model server is untouched
+
+
+def test_foreground_task_in_flight_is_running_not_lost(tmp_path, capsys):
+    # A foreground task has no tmux session; while it runs it must not look killed.
+    go = tmp_path / "go"
+    job = jobs.Job(
+        id="fg0001",
+        harness="agent",
+        prompt="wait",
+        cwd=str(tmp_path),
+        command=["sh", "-c", 'while [ ! -e "$0" ]; do sleep 0.05; done; echo finished', str(go)],
+        started_at=datetime.now(UTC),
+    )
+    settings = HarnessEnv(url="http://127.0.0.1:1/v1", model="m", variables={})
+    with ThreadPoolExecutor(1) as pool:
+        running = pool.submit(jobs.run, job, settings)
+        try:
+            while not (jobs.jobs_dir() / job.id / "job.json").exists():
+                time.sleep(0.02)
+            current = jobs.result(job.id)
+            listed = jobs.listing().jobs
+        finally:
+            go.touch()  # always let the task end, or the pool would wait on it forever
+        finished = running.result(timeout=10)
+    assert (current.state, current.tmux_session) == ("running", None)
+    assert [j.state for j in listed] == ["running"]
+    assert (finished.state, finished.answer) == ("done", "finished")
+    views.show_ask(current)
+    shown = capsys.readouterr().out
+    assert "running" in shown and "tmux attach" not in shown  # there is no session to watch
+
+
+RUN_IN_ANOTHER_LLMCTL = """
+import sys
+from datetime import UTC, datetime
+from llmctl.core import jobs
+from llmctl.core.models import HarnessEnv
+
+job = jobs.Job(id="killed", harness="agent", prompt="wait", cwd=sys.argv[1],
+               command=sys.argv[2:], started_at=datetime.now(UTC))
+jobs.run(job, HarnessEnv(url="http://127.0.0.1:1/v1", model="m", variables={}))
+"""
+
+
+def _wait_until(condition, timeout: float = 10) -> None:
+    deadline = time.monotonic() + timeout
+    while not condition():
+        assert time.monotonic() < deadline, "timed out"
+        time.sleep(0.02)
+
+
+def test_a_foreground_task_outlives_the_llmctl_that_started_it(tmp_path):
+    go = tmp_path / "go"
+    wait = ["sh", "-c", 'while [ ! -e "$0" ]; do sleep 0.05; done; echo finished', str(go)]
+    llmctl = subprocess.Popen([sys.executable, "-c", RUN_IN_ANOTHER_LLMCTL, str(tmp_path), *wait])
+    try:
+        _wait_until(lambda: (jobs.jobs_dir() / "killed" / "job.json").exists())
+        llmctl.kill()  # SIGKILL: no chance to clean up, and no core dump
+        llmctl.wait()
+        assert jobs.result("killed").state == "running"  # the harness still runs
+    finally:
+        go.touch()
+    _wait_until(lambda: jobs.result("killed").state != "running")
+    assert (jobs.result("killed").state, jobs.result("killed").answer) == ("done", "finished")
+    assert (jobs.jobs_dir() / "killed" / "summary.json").exists()
+
+
+def test_a_process_the_harness_leaves_behind_does_not_keep_the_task_running(tmp_path):
+    # Like an agent that starts a dev server: its output goes elsewhere, and it outlives the task.
+    pid_file = tmp_path / "pid"
+    leave = ["sh", "-c", 'sleep 30 >/dev/null 2>&1 & echo $! >"$0"; echo started', str(pid_file)]
+    job = jobs.Job(
+        id="leaves",
+        harness="agent",
+        prompt="serve",
+        cwd=str(tmp_path),
+        command=leave,
+        started_at=datetime.now(UTC),
+    )
+    settings = HarnessEnv(url="http://127.0.0.1:1/v1", model="m", variables={})
+    try:
+        finished = jobs.run(job, settings)
+    finally:
+        with contextlib.suppress(OSError, ValueError):
+            os.kill(int(pid_file.read_text()), signal.SIGTERM)
+    assert (finished.state, finished.answer) == ("done", "started")
+    assert (jobs.jobs_dir() / job.id / "summary.json").exists()
+
+
+def test_a_finished_task_is_summarised_and_its_output_not_read_again(served, monkeypatch):
+    done = harness.ask("agent", "write the tests")
+    failed = harness.ask("agent", "CRASH please")
+    for job in (done, failed):
+        assert (jobs.jobs_dir() / job.job / "summary.json").exists()
+
+    def parse_again(path):
+        raise AssertionError(f"read {path} again")
+
+    monkeypatch.setattr(jobs, "_events", parse_again)
+    monkeypatch.setattr(jobs, "_tail", parse_again)
+    (jobs.jobs_dir() / done.job / "out.jsonl").write_text("overwritten\n")
+    assert harness.result(done.job) == done
+    assert harness.result(failed.job) == failed
+    assert {j.job: j for j in harness.job_list().jobs} == {done.job: done, failed.job: failed}
+
+
+def test_a_task_is_not_summarised_until_all_of_it_has_ended(served):
+    detached = harness.ask("agent", "SLOW task", detach=True)
+    assert harness.result(detached.job).state == "running"
+    assert not (jobs.jobs_dir() / detached.job / "summary.json").exists()
+    harness.cancel(detached.job)
+    assert harness.result(detached.job).state == "lost"
+    assert not (jobs.jobs_dir() / detached.job / "summary.json").exists()
+
+    # An exit code is there but its tmux session is still up: tee may not be done.
+    session = config.load().session  # the stand-in server's session, which is up
+    folder = _job_folder("exited", tmux_session=session, exit_code=0)
+    assert harness.result("exited").state == "done"
+    assert not (folder / "summary.json").exists()
+
+
+def test_a_task_that_ends_while_it_is_read_is_not_summarised_from_half_its_output(monkeypatch):
+    # The exit code is written and tee is still copying the last line when the read starts.
+    folder = _job_folder("ending", exit_code=0)
+    (folder / "out.jsonl").write_text(json.dumps({"type": "assistant"}) + "\n")
+    lock = open(folder / "lock", "w")  # the run's wrapper and tee, still holding it
+    fcntl.flock(lock, fcntl.LOCK_EX)
+    read = jobs._events
+
+    def tee_finishes_during_the_read(path):
+        events = read(path)
+        with open(folder / "out.jsonl", "a") as out:
+            out.write(json.dumps({"type": "result", "result": "an answer"}) + "\n")
+        lock.close()  # tee has ended: the run is over
+        return events
+
+    monkeypatch.setattr(jobs, "_events", tee_finishes_during_the_read)
+    assert harness.result("ending").state == "failed"  # what the output said so far
+    assert not (folder / "summary.json").exists()
+    monkeypatch.setattr(jobs, "_events", read)
+    assert (harness.result("ending").state, harness.result("ending").answer) == (
+        "done",
+        "an answer",
+    )
+    assert (folder / "summary.json").exists()
+
+
+def test_a_new_task_never_gets_the_id_of_an_earlier_one(served, monkeypatch):
+    draws = iter(["aaaaaa", "aaaaaa", "bbbbbb"])  # the second task draws the first's id first
+    real = jobs.secrets.token_hex
+    monkeypatch.setattr(
+        jobs.secrets, "token_hex", lambda n=None: next(draws) if n == 3 else real(n)
+    )
+    first = harness.ask("agent", "one")
+    second = harness.ask("agent", "two")
+    assert (first.job, second.job) == ("aaaaaa", "bbbbbb")
+    assert second.answer.startswith("two|")
+    assert harness.result(first.job).answer.startswith("one|")
+
+
+def test_an_unreadable_summary_is_rebuilt(served):
+    first = harness.ask("agent", "one")
+    summary = jobs.jobs_dir() / first.job / "summary.json"
+    summary.write_text("{not json")
+    assert harness.result(first.job) == first
+    kept = json.loads(summary.read_text())
+    assert kept["version"] == jobs.SUMMARY_VERSION
+    assert AskResult.model_validate(kept["result"]) == first
+
+
+def test_a_summary_kept_by_an_older_reading_is_rebuilt(served):
+    first = harness.ask("agent", "one")
+    summary = jobs.jobs_dir() / first.job / "summary.json"
+    stale = first.model_copy(update={"answer": "read the old way"})
+    old = {"version": jobs.SUMMARY_VERSION - 1, "result": stale.model_dump(mode="json")}
+    summary.write_text(json.dumps(old))
+    assert harness.result(first.job) == first
+    assert json.loads(summary.read_text())["version"] == jobs.SUMMARY_VERSION
+
+
+def test_a_summary_points_at_the_output_where_the_state_dir_is_now(served, tmp_path, monkeypatch):
+    first = harness.ask("agent", "one")
+    moved = tmp_path / "moved"
+    shutil.move(tmp_path / "state", moved)
+    monkeypatch.setenv("XDG_STATE_HOME", str(moved))
+    again = harness.result(first.job)
+    assert again.output_path == moved / "llmctl" / "jobs" / first.job / "out.jsonl"
+    assert again.output_path.exists()
+    assert again.model_copy(update={"output_path": first.output_path}) == first
+
+
+def test_prune_without_tmux_keeps_detached_tasks_it_cannot_see(tmp_path, monkeypatch):
+    server = TmuxServer(socket=str(tmp_path / "default"), pid=1, started=1)
+    _job_folder("detrun", days_ago=40, tmux_session="llmctl-job-detrun", tmux_server=server)
+    _job_folder("detdone", days_ago=40, tmux_session="llmctl-job-detdone", exit_code=0)
+    _job_folder("forelost", days_ago=40)  # a foreground run holds no lock: it was killed
+    monkeypatch.setenv("PATH", str(tmp_path / "no-tmux-here"))  # a cron job's PATH, say
+    assert harness.job_prune().removed == ["detdone", "forelost"]
+    assert [p.name for p in jobs.jobs_dir().iterdir()] == ["detrun"]
+
+
+def _private_tmux(sock: Path, *args: str) -> subprocess.CompletedProcess[str]:
+    """Run tmux against a server of the test's own, never the default one."""
+    env = {k: v for k, v in os.environ.items() if k not in ("TMUX", "TMUX_TMPDIR")}
+    return subprocess.run(["tmux", "-S", str(sock), *args], capture_output=True, text=True, env=env)
+
+
+def _detach_old(monkeypatch, sock: Path) -> tuple[AskResult, Path, dict]:
+    """A SLOW task detached on the server at `sock`, written as started 3 days ago."""
+    monkeypatch.setenv("TMUX", f"{sock},1,0")  # llmctl run in a client of that server
+    started = harness.ask("agent", "SLOW task", detach=True)
+    job_file = jobs.jobs_dir() / started.job / "job.json"
+    written = json.loads(job_file.read_text())
+    written["started_at"] = (datetime.now(UTC) - timedelta(days=3)).isoformat()
+    job_file.write_text(json.dumps(written))
+    return started, job_file, written
+
+
+def test_prune_keeps_a_detached_task_its_tmux_server_does_not_say_has_stopped(
+    served, tmp_path, monkeypatch
+):
+    made, other, empty = served / "made.sock", tmp_path / "other.sock", tmp_path / "empty"
+    empty.mkdir()
+    # The job's server was started with a path relative to where llmctl runs.
+    _private_tmux(Path("made.sock"), "new-session", "-d", "-s", "holder", "sleep 120")
+    _private_tmux(other, "new-session", "-d", "-s", "holder", "sleep 120")
+    try:
+        started, job_file, written = _detach_old(monkeypatch, Path("made.sock"))
+        pid, since = _private_tmux(
+            made, "display-message", "-p", "#{pid} #{start_time}"
+        ).stdout.split()
+        assert written["tmux_server"] == {
+            "socket": str(made),
+            "pid": int(pid),
+            "started": int(since),
+        }
+        assert written["boot"] == jobs._boot().model_dump()
+
+        # Pruned later from elsewhere, by a client that finds no server or another one.
+        monkeypatch.chdir(tmp_path)
+        monkeypatch.delenv("TMUX")
+        monkeypatch.setenv("TMUX_TMPDIR", str(empty))
+        assert harness.result(started.job).state == "lost"
+        assert harness.job_prune(days=1).removed == []
+        monkeypatch.setenv("TMUX", f"{other},1,0")
+        assert harness.result(started.job).state == "lost"
+        assert harness.job_prune(days=1).removed == []
+        assert _private_tmux(made, "has-session", "-t", f"={started.tmux_session}").returncode == 0
+
+        _private_tmux(made, "kill-session", "-t", f"={started.tmux_session}")
+        assert harness.result(started.job).state == "lost"
+        # A server that answers without the session proves nothing unless it is the job's:
+        # not when none answers on the recorded socket (a private /tmp hides it, say), nor
+        # when the one there has another pid or start time.
+        recorded = written["tmux_server"]
+        for wrong in (
+            {"socket": str(tmp_path / "hidden.sock")},
+            {"pid": recorded["pid"] + 1},
+            {"started": recorded["started"] - 1},
+        ):
+            job_file.write_text(json.dumps({**written, "tmux_server": {**recorded, **wrong}}))
+            assert harness.job_prune(days=1).removed == []
+        # The server that made the session answers without it: the task has stopped.
+        job_file.write_text(json.dumps(written))
+        assert harness.job_prune(days=1).removed == [started.job]
+    finally:
+        for sock in (made, other):
+            _private_tmux(sock, "kill-server")
+
+
+def test_prune_keeps_a_detached_task_when_a_new_tmux_server_took_its_socket_path(
+    served, tmp_path, monkeypatch
+):
+    sock = tmp_path / "s" / "default"
+    sock.parent.mkdir()
+    _private_tmux(sock, "new-session", "-d", "-s", "holder", "sleep 120")
+    first = _private_tmux(sock, "display-message", "-p", "#{pid}").stdout.strip()
+    try:
+        started, _, _ = _detach_old(monkeypatch, sock)
+        # The socket file is removed (rm -rf /tmp/*, say) while the job runs, and the
+        # next tmux command starts a new server at the same path.
+        sock.unlink()
+        _private_tmux(sock, "new-session", "-d", "-s", "newcomer", "sleep 120")
+        assert _private_tmux(sock, "display-message", "-p", "#{pid}").stdout.strip() != first
+
+        monkeypatch.delenv("TMUX")
+        assert harness.result(started.job).state == "lost"
+        assert harness.job_prune(days=1).removed == []
+        assert (jobs.jobs_dir() / started.job).exists()
+    finally:
+        _private_tmux(sock, "kill-server")
+        with contextlib.suppress(ProcessLookupError, ValueError):
+            os.kill(int(first), signal.SIGTERM)  # the job's server, now out of reach
+
+
+def test_a_session_named_with_a_space_is_found_on_its_tmux_server(tmp_path):
+    sock = tmp_path / "default"
+    job = TmuxSession(name="my llm-job-x")  # from a config session "my llm"
+    for name in ("my llm", job.name):
+        _private_tmux(sock, "new-session", "-d", "-s", name, "sleep 120")
+    try:
+        shown = _private_tmux(sock, "display-message", "-p", "#{pid} #{start_time}").stdout
+        pid, since = shown.split()
+        server = TmuxServer(socket=str(sock), pid=int(pid), started=int(since))
+        assert not job.missing_from(server)
+        _private_tmux(sock, "kill-session", "-t", f"={job.name}")
+        assert job.missing_from(server)  # and the server's session "my llm" read right
+    finally:
+        _private_tmux(sock, "kill-server")
+
+
+def test_prune_takes_a_detached_task_started_before_its_machine_last_booted_as_over(
+    tmp_path, monkeypatch
+):
+    hidden = TmuxServer(socket=str(tmp_path / "hidden.sock"), pid=1, started=1)
+    earlier = jobs.Boot(machine="here", id="earlier")
+    for job_id, boot in (
+        ("rebooted", earlier),
+        ("thisboot", jobs.Boot(machine="here", id="now")),
+        ("elsewhere", jobs.Boot(machine="there", id="earlier")),  # a shared state folder
+        ("unknown", None),  # nothing recorded: started where the ids cannot be read
+    ):
+        _job_folder(job_id, days_ago=40, tmux_session=f"llmctl-job-{job_id}", boot=boot)
+    _job_folder("noserver", days_ago=40, tmux_session="llmctl-job-noserver", boot=earlier)
+    naive = _job_folder("naive", tmux_session="llmctl-job-naive", tmux_server=hidden, boot=earlier)
+    written = json.loads((naive / "job.json").read_text())
+    written["started_at"] = (datetime.now() - timedelta(days=40)).isoformat()  # no zone
+    (naive / "job.json").write_text(json.dumps(written))
+    _job_folder("newdone", days_ago=10, exit_code=0)
+
+    monkeypatch.setattr(jobs, "_boot", lambda: None)  # not known (not Linux): no proof
+    assert harness.job_prune(days=1).removed == ["newdone"]
+    monkeypatch.setattr(jobs, "_boot", lambda: jobs.Boot(machine="here", id="now"))
+    assert harness.job_prune(days=1).removed == ["naive", "noserver", "rebooted"]
+    assert sorted(p.name for p in jobs.jobs_dir().iterdir()) == [
+        "elsewhere",
+        "thisboot",
+        "unknown",
+    ]
+
+
+@pytest.mark.skipif(not Path("/proc/sys/kernel/random/boot_id").exists(), reason="Linux only")
+def test_boot_is_this_machines_id_and_its_kernels_boot_id():
+    assert jobs._boot() == jobs.Boot(
+        machine=Path("/etc/machine-id").read_text().strip(),
+        id=Path("/proc/sys/kernel/random/boot_id").read_text().strip(),
+    )
+
+
+def test_prune_keeps_a_task_whose_start_time_it_cannot_read_and_prunes_the_rest():
+    for job_id, when in (("yearone", "0001-01-01T00:00:00"), ("yearmax", "9999-12-31T23:59:59")):
+        job_file = _job_folder(job_id, exit_code=0) / "job.json"
+        written = json.loads(job_file.read_text())
+        written["started_at"] = when  # hand-written, no zone: out of range as local time
+        job_file.write_text(json.dumps(written))
+    _job_folder("olddone", days_ago=40, exit_code=0)
+    assert harness.job_prune().removed == ["olddone"]
+    assert sorted(p.name for p in jobs.jobs_dir().iterdir()) == ["yearmax", "yearone"]
+
+
+def test_prune_removes_old_finished_tasks_and_keeps_running_and_recent_ones(served):
+    session = config.load().session  # the stand-in server's session, which is up
+    _job_folder("olddone", days_ago=40, exit_code=0)
+    _job_folder("oldfail", days_ago=40, exit_code=3)
+    _job_folder("oldlost", days_ago=40)  # no exit code and nothing running: killed
+    _job_folder("oldtmux", days_ago=40, tmux_session=session)  # detached, still running
+    foreground = _job_folder("oldfore", days_ago=40)
+    _job_folder("newdone", days_ago=29, exit_code=0)
+    (jobs.jobs_dir() / "stray").mkdir()  # not a job: no job.json
+
+    with open(foreground / "lock", "w") as lock:  # a foreground run in flight holds it
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        pruned = harness.job_prune()
+        states = {j.job: j.state for j in harness.job_list().jobs}
+
+    assert pruned.removed == ["olddone", "oldfail", "oldlost"]
+    assert states == {"oldtmux": "running", "oldfore": "running", "newdone": "done"}
+    assert sorted(p.name for p in jobs.jobs_dir().iterdir()) == [
+        "newdone",
+        "oldfore",
+        "oldtmux",
+        "stray",
+    ]
+    assert harness.job_prune(days=1).removed == ["newdone", "oldfore"]  # the run has ended
+    assert harness.job_prune(days=1).removed == []
+    with pytest.raises(LlmctlError, match="from 1 to 100000, not 0"):
+        harness.job_prune(days=0)
+    with pytest.raises(LlmctlError, match="from 1 to 100000, not 100001"):
+        harness.job_prune(days=100_001)
+    assert harness.job_prune(days=100_000).removed == []  # the largest still works
+
+
+def test_prune_cuts_at_the_age_given():
+    _job_folder("justover", days_ago=30.01, exit_code=0)
+    _job_folder("justunder", days_ago=29.99, exit_code=0)
+    assert harness.job_prune().removed == ["justover"]
+    assert harness.job_prune(days=29).removed == ["justunder"]
+
+
+def test_prune_reads_a_start_time_without_a_zone_as_local_time():
+    for job_id, days_ago in (("naiveold", 40), ("naivenew", 2)):
+        job_file = _job_folder(job_id, exit_code=0) / "job.json"
+        written = json.loads(job_file.read_text())
+        written["started_at"] = (datetime.now() - timedelta(days=days_ago)).isoformat()
+        job_file.write_text(json.dumps(written))
+    assert harness.job_prune().removed == ["naiveold"]
+
+
+def test_cli_jobs_prune(served):
+    _job_folder("olddone", days_ago=40, exit_code=0)
+    _job_folder("newdone", days_ago=2, exit_code=0)
+
+    out = runner.invoke(app, ["harness", "jobs", "-n", "1", "--json"])
+    assert out.exit_code == 0, out.output
+    assert [j["job"] for j in json.loads(out.stdout)["jobs"]] == ["newdone"]
+
+    out = runner.invoke(app, ["harness", "jobs", "prune", "--json"])
+    assert out.exit_code == 0, out.output
+    assert json.loads(out.stdout)["removed"] == ["olddone"]
+
+    out = runner.invoke(app, ["harness", "jobs", "prune", "--days", "1"])
+    assert out.exit_code == 0 and "Removed 1 finished task started before" in out.stdout
+
+    out = runner.invoke(app, ["harness", "jobs", "prune"])
+    assert out.exit_code == 0 and "Nothing to prune" in out.stdout
+
+    # The group's options apply to prune, or are refused; never silently dropped.
+    _job_folder("olddone", days_ago=40, exit_code=0)
+    out = runner.invoke(app, ["harness", "jobs", "--json", "prune"])
+    assert out.exit_code == 0, out.output
+    assert json.loads(out.stdout)["removed"] == ["olddone"]
+    _job_folder("oldkept", days_ago=40, exit_code=0)
+    out = runner.invoke(app, ["harness", "jobs", "-n", "3", "prune"])
+    assert out.exit_code == 2 and "'--limit'" in out.output
+    assert [p.name for p in jobs.jobs_dir().iterdir()] == ["oldkept"]  # nothing was pruned
+
+    for days in ("0", "1000000", "99999999999"):
+        out = runner.invoke(app, ["harness", "jobs", "prune", "--days", days, "--json"])
+        assert out.exit_code == 2, out.output  # a usage error from typer, not a traceback
+        assert "Invalid value for '--days'" in out.output
+
+
+def test_a_failed_prune_under_the_jobs_json_flag_is_an_error_document(monkeypatch, capsys):
+    def failing(older_than):
+        raise LlmctlError("the jobs folder cannot be read", code=ErrorCode.FILE_NOT_FOUND)
+
+    monkeypatch.setattr(jobs, "prune", failing)
+    monkeypatch.setattr("sys.argv", ["llmctl", "harness", "jobs", "--json", "prune"])
+    with pytest.raises(SystemExit):
+        cli.main()
+    document = json.loads(capsys.readouterr().out)
+    assert document["error"]["message"] == "the jobs folder cannot be read"
 
 
 def test_jobs_lists_newest_first(served):
