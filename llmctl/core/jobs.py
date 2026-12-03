@@ -196,8 +196,9 @@ def run(job: Job, settings: HarnessEnv, *, detach: bool = False) -> AskResult:
             _save(job)
             # The lock is the wrapper's stderr, so sh and tee hold it until the
             # output is all written, even if this process is killed first. The
-            # harness sends its stderr to err.log instead, so a process it leaves
-            # behind does not keep the job looking like it runs.
+            # harness sends its stderr to err.log instead, so it does not hold
+            # the lock; a process it leaves behind still holding its output does
+            # keep tee, and so the job, running until that process exits.
             subprocess.run(
                 wrapped,
                 cwd=job.cwd,
