@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import shlex
+import sys
 
 from rich.table import Table
 
@@ -23,6 +24,7 @@ from ..core.models import (
     PruneResult,
     RemoveResult,
     ScanResult,
+    SchemaDocument,
     ServePlan,
     ServerStatus,
     StartResult,
@@ -60,6 +62,11 @@ def _gb(mib: float) -> str:
 
 def _or_dash(value: object, suffix: str = "") -> str:
     return "-" if value is None else f"{value}{suffix}"
+
+
+def show_schema(result: SchemaDocument) -> None:
+    # A schema is for programs to read, so a person gets the same JSON, unstyled.
+    sys.stdout.write(result.model_dump_json(indent=2) + "\n")
 
 
 def show_models(result: ModelList) -> None:

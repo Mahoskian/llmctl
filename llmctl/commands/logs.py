@@ -10,6 +10,7 @@ from ..core import config
 from ..core.controller import Controller
 from ..core.errors import ErrorCode
 from ..core.models import LlmctlError, LogTail
+from ..core.schema import results
 from ..ui import views
 from ..ui.console import emit, json_option
 
@@ -26,6 +27,7 @@ def follow(*, lines: int = 50) -> None:
     os.execvp("tail", ["tail", "-n", str(lines), "-F", str(path)])
 
 
+@results(LogTail)
 def command(
     lines: int = typer.Option(50, "--lines", "-n", help="How many lines from the end."),
     follow_log: bool = typer.Option(False, "--follow", "-f", help="Keep printing new lines."),

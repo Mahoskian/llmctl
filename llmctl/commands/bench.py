@@ -8,6 +8,7 @@ from ..core import bench, config, gpu, server, toolcheck
 from ..core.controller import START_TIMEOUT, Controller
 from ..core.errors import ErrorCode
 from ..core.models import BenchHistory, BenchResult, LlmctlError, ToolCheck
+from ..core.schema import results
 from ..ui import views
 from ..ui.console import emit, json_option
 
@@ -108,6 +109,7 @@ def tools(*, host: str | None = None, port: int | None = None) -> ToolCheck:
 
 
 @app.command("run", no_args_is_help=True)
+@results(BenchResult)
 def run_command(
     name: str = typer.Argument(..., help="Model name, as shown by `llmctl model list`."),
     ctx: int | None = typer.Option(None, "--ctx", "-c", help="Context size in tokens."),
@@ -122,6 +124,7 @@ def run_command(
 
 
 @app.command("history")
+@results(BenchHistory)
 def history_command(
     model: str | None = typer.Argument(None, help="Only this model's results."),
     as_json: bool = json_option(),
@@ -131,6 +134,7 @@ def history_command(
 
 
 @app.command("tools")
+@results(ToolCheck)
 def tools_command(
     port: int | None = typer.Option(None, "--port", "-p"),
     host: str | None = typer.Option(None, "--host"),

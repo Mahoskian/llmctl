@@ -2,14 +2,8 @@
 
 Every `LlmctlError` carries a stable code from `ErrorCode`, so a program can
 tell failures apart without matching on the message. The code's class decides
-the exit code, as this table says; it is the one place both are defined.
-
-    1  the operation ran and failed
-    2  usage: it never ran; a bad option or argument (typer's own errors), a bad
-       value, or something the harness cannot do
-    3  not found: a model, harness, job or file
-    4  wrong state: something is already running, or nothing is
-    5  environment or config: tmux, llama-server, a program or the config file
+the exit code, and `ExitCode` says what each class means; this is the one place
+all of it is defined.
 """
 
 from __future__ import annotations
@@ -19,11 +13,25 @@ from functools import partial
 
 
 class ExitCode(IntEnum):
-    FAILED = 1
-    USAGE = 2
-    NOT_FOUND = 3
-    WRONG_STATE = 4
-    ENVIRONMENT = 5
+    """An exit code other than 0, with what it means to the caller."""
+
+    meaning: str
+
+    def __new__(cls, value: int, meaning: str) -> ExitCode:
+        member = int.__new__(cls, value)
+        member._value_ = value
+        member.meaning = meaning
+        return member
+
+    FAILED = 1, "the operation ran and failed"
+    USAGE = (
+        2,
+        "usage: it never ran; a bad option or argument (typer's own errors), a bad value, "
+        "or something the harness cannot do",
+    )
+    NOT_FOUND = 3, "not found: a model, harness, job or file"
+    WRONG_STATE = 4, "wrong state: something is already running, or nothing is"
+    ENVIRONMENT = 5, "environment or config: tmux, llama-server, a program or the config file"
 
 
 class ErrorCode(StrEnum):

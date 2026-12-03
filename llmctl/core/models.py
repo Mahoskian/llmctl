@@ -5,7 +5,7 @@ from __future__ import annotations
 
 from datetime import datetime
 from pathlib import Path
-from typing import Literal
+from typing import Any, Literal
 
 from pydantic import BaseModel, Field, field_validator
 
@@ -303,3 +303,23 @@ class JobPrune(BaseModel):
     removed: list[str]
     # Only finished jobs started before this were removed.
     before: datetime
+
+
+class ExitCodeInfo(BaseModel):
+    code: int
+    name: str
+    meaning: str
+
+
+class SchemaDocument(BaseModel):
+    """What `llmctl schema` prints: the machine interface of every command."""
+
+    version: str
+    # Command path ("model list") -> JSON schema of what it prints under --json on success;
+    # null for a command that has no --json.
+    commands: dict[str, dict[str, Any] | None]
+    # JSON schema of the error document a failing command prints under --json instead.
+    error: dict[str, Any]
+    # Each error code -> the exit code it ends the program with.
+    error_codes: dict[str, int]
+    exit_codes: list[ExitCodeInfo]
