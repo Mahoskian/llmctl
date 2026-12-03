@@ -723,3 +723,21 @@ def test_comments_that_run_on_from_the_last_table_go_with_it():
     document = tomlkit.parse('[models.z]\nfile = "z"\n\n[models.a]\nfile = "a"\n# mmproj = "x"\n')
     core_config.remove_table(document, "models", "a")
     assert tomlkit.dumps(document).rstrip("\n") == '[models.z]\nfile = "z"'
+
+
+def test_a_models_header_split_around_another_table_keeps_its_comments(tmp_path):
+    cfg = tmp_path / "config" / "llmctl" / "config.toml"
+    rest = '[harnesses.mine]\ncommand = ["sh"]\n\n[models.b]\nfile = "b.gguf"\n'
+    cfg.write_text(
+        'server = "/bin/true"\n\n# Models.\n[models]\n[models.a]\nfile = "a.gguf"\n'
+        f"# Agents I use.\n{rest}"
+    )
+    model.remove("a")
+    kept = 'server = "/bin/true"\n\n# Models.\n[models]\n# Agents I use.\n'
+    assert cfg.read_text() == kept + rest
+
+    for entry in ('a.file = "a.gguf"', 'a = { file = "a.gguf" }'):
+        document = tomlkit.parse(f"[models]\n{entry}\n# Agents I use.\n{rest}")
+        core_config.remove_table(document, "models", "a")
+        assert tomlkit.dumps(document) == f"[models]\n# Agents I use.\n{rest}"
+        assert list(document["models"]) == ["b"]

@@ -245,7 +245,7 @@ def remove_table(document: tomlkit.TOMLDocument, table: str, name: str) -> None:
     """
     path = _header_path(document, table, name)
     if path is None:  # inline tables and dotted keys have no header to sit between
-        del document[table][name]
+        _delete(document, table, name)
         return
     entry = path[-1][0].body[path[-1][1]][1]
     assert isinstance(entry, Table)
@@ -274,7 +274,7 @@ def remove_table(document: tomlkit.TOMLDocument, table: str, name: str) -> None:
     else:  # comments run on from the last table's keys at the end of the file: its own
         kept = []
 
-    del document[table][name]
+    _delete(document, table, name)
     # tomlkit indexes keys by their place in the body, so an insert moves the later ones.
     if at is not None:
         for key, index in target._map.items():
@@ -283,6 +283,27 @@ def remove_table(document: tomlkit.TOMLDocument, table: str, name: str) -> None:
             elif index >= at:
                 target._map[key] = index + len(kept)
     target.body[end:end] = [(None, item) for item in kept]
+
+
+def _delete(document: tomlkit.TOMLDocument, table: str, name: str) -> None:
+    """Delete <table>.<name>, keeping a [<table>] header the file writes out.
+
+    Deleting through tomlkit's view of a <table> split around other tables drops a part
+    it leaves empty, and with it the header and the comments that part holds.
+    """
+    parts = [
+        item
+        for key, item in document.body
+        if key is not None
+        and not key.is_dotted()
+        and key.key == table
+        and isinstance(item, Table)
+        and name in item
+    ]
+    if len(parts) == 1 and not parts[0].is_super_table():
+        del parts[0][name]
+    else:
+        del document[table][name]
 
 
 def _header_path(
