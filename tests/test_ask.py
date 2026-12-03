@@ -341,6 +341,17 @@ def test_a_summary_kept_by_an_older_reading_is_rebuilt(served):
     assert json.loads(summary.read_text())["version"] == jobs.SUMMARY_VERSION
 
 
+def test_a_plain_text_summary_kept_before_text_answers_is_rebuilt(served):
+    # Version 1 read plain text stripped and with its line ends folded to \n.
+    _add_harness("plain", "printf '  indented\\r\\nnext\\n'", None)
+    first = harness.ask("plain", "one")
+    assert first.answer == "  indented\r\nnext"
+    summary = jobs.jobs_dir() / first.job / "summary.json"
+    stale = first.model_copy(update={"answer": "indented\nnext"})
+    summary.write_text(json.dumps({"version": 1, "result": stale.model_dump(mode="json")}))
+    assert harness.result(first.job) == first
+
+
 def test_a_summary_points_at_the_output_where_the_state_dir_is_now(served, tmp_path, monkeypatch):
     first = harness.ask("agent", "one")
     moved = tmp_path / "moved"

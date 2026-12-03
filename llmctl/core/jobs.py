@@ -42,7 +42,7 @@ LOCK = "lock"
 SUMMARY = "summary.json"
 # Raise it whenever result() reads a job differently: summaries kept under an
 # older number are then ignored and rebuilt from the job's output.
-SUMMARY_VERSION = 1
+SUMMARY_VERSION = 2
 
 
 class Boot(BaseModel):
