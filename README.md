@@ -56,7 +56,7 @@ llmctl harness ask qwen "fix the bug in calc.py"   # one task, headless; prints 
 llmctl harness ask qwen -r <job> "now add a test"  # continue that conversation
 llmctl harness ask qwen -d "long task"             # detached; returns a job id
 llmctl harness result <job> --wait                 # its state and answer
-llmctl harness ask qwen --stream "long task"       # each event as a JSON line, the result last
+llmctl harness ask qwen --stream "long task"       # the job, each event, the result: JSON lines
 llmctl harness result <job> --follow               # the same for a task already started
 llmctl harness jobs                                # recent tasks
 llmctl harness jobs prune                          # remove finished tasks over 30 days old
@@ -123,10 +123,11 @@ $ llmctl schema | jq '.error_codes.job_not_found'
 ```
 
 **Streams.** `harness ask --stream` and `harness result --follow` print JSON lines,
-with or without `--json`: first `{"job": "<id>"}`, the job to cancel or follow; then `{"event": {...}}` for each
-event the harness writes, as it writes it (a text harness's lines come as
-`{"type": "text", "text": <line>}`); last `{"result": {...}}`, what `--json` would
-have printed. A failure ends the stream with the error document on one line.
+with or without `--json`: first `{"job": "<id>"}`, the job to follow (or with `-d`,
+to cancel); then `{"event": {...}}` per event as the harness writes it (a text
+harness's lines as `{"type": "text", "text": <line>}`); last, once the task is over,
+`{"result": {...}}` as `--json` prints it. A failure ends the stream with the error
+document on one line.
 
 ```sh
 $ llmctl harness ask qwen --stream "add a test for calc.py"
@@ -137,8 +138,7 @@ $ llmctl harness ask qwen --stream "add a test for calc.py"
 {"result":{"job":"4dafed","harness":"qwen","state":"done","ok":true,...}}
 ```
 
-`--follow` starts from the first event, so it works on a task started earlier or
-already over:
+`--follow` starts from the first event, even on a task started earlier or over:
 
 ```sh
 $ job=$(llmctl harness ask qwen -d "add a test for calc.py" --json | jq -r .job)
