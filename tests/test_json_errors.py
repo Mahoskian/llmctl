@@ -12,8 +12,9 @@ import pytest
 
 from llmctl import cli
 from llmctl.core import config
-from llmctl.core.errors import ErrorCode
+from llmctl.core.errors import ErrorCode, LlmctlError
 from llmctl.core.models import ErrorDocument, StartResult
+from llmctl.ui import console
 
 PACKAGE = Path(__file__).parent.parent / "llmctl"
 needs_tmux = pytest.mark.skipif(shutil.which("tmux") is None, reason="tmux is not installed")
@@ -134,6 +135,18 @@ def test_json_asked_for_by_one_run_does_not_carry_into_the_next(monkeypatch, cap
     _run(["harness", "result", "nope", "--json"], monkeypatch, capsys)
     status, stdout, _ = _run(["harness", "result", "nope"], monkeypatch, capsys)
     assert (status, stdout) == (3, "")
+
+
+def test_a_failure_before_the_options_are_parsed_does_not_use_an_earlier_runs_json(
+    monkeypatch, capsys
+):
+    def fails_before_parsing():
+        raise LlmctlError("too early", code=ErrorCode.INVALID_ARGUMENT)
+
+    monkeypatch.setattr(console, "json_requested", True)  # as an earlier --json run left it
+    monkeypatch.setattr(cli, "app", fails_before_parsing)
+    status, stdout, _ = _run([], monkeypatch, capsys)
+    assert (status, stdout) == (2, "")
 
 
 def test_a_json_flag_meant_for_the_harness_is_not_llmctls(monkeypatch, capsys):

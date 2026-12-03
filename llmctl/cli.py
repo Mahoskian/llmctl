@@ -51,7 +51,8 @@ app.add_typer(harness.app, name="harness")
 
 
 def main() -> None:
-    # Set again as the command's options are parsed; cleared so no earlier run's carries over.
+    # The option sets this on every parse; cleared first for a failure raised before the
+    # options are parsed, which would otherwise read an earlier in-process run's value.
     console.json_requested = False
     try:
         app()
