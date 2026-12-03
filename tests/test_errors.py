@@ -183,8 +183,9 @@ def test_an_unreadable_config_is_a_bad_config(monkeypatch, capsys):
 def test_a_corrupt_bench_history_line_is_skipped_not_a_bad_config(monkeypatch, capsys):
     kept = bench.new_result("good", "/m.gguf", 4096)
     bench.save(kept)
-    with bench.history_path().open("a") as handle:
-        handle.write('{"model": 5}\nnot json\n')
+    path = bench.history_path()
+    # Bad lines before the good one too, so a reader that stops at the first loses it.
+    path.write_bytes(b'{"model": 5}\n\xff\xfe\n' + path.read_bytes() + b"not json\n")
     assert bench.history().results == [kept]
     monkeypatch.setattr("sys.argv", ["llmctl", "bench", "history"])
     with pytest.raises(SystemExit) as exit_info:
