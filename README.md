@@ -96,8 +96,9 @@ follows (2020-12) in its `$schema` key. `llmctl --version` prints the
 version, which the document also holds.
 
 `harness ask --stream` and `harness result --follow` print JSON lines instead of
-one document, with or without `--json`: `{"event": {...}}` for each event of the
-harness's output as it is written (as the harness printed it, or
+one document, with or without `--json`: first `{"job": "<id>"}`, the job to
+cancel or follow again; then `{"event": {...}}` for each event of the harness's
+output as it is written (as the harness printed it, or
 `{"type": "text", "text": <line>}` for a text harness), then `{"result": {...}}`
 once the task is over. A failure ends the stream with the error document on one
 line. `--follow` starts from the first event, so it can be run at any time; with

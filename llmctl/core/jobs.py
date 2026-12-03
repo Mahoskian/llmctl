@@ -209,11 +209,13 @@ def run(
     *,
     detach: bool = False,
     on_event: Callable[[dict[str, Any]], None] | None = None,
+    on_job: Callable[[str], None] | None = None,
 ) -> AskResult:
     """Run `job`: to completion, or detached in its own tmux session.
 
     With `on_event`, each event of its output is passed to it as it is written,
-    and the job, detached or not, is followed until it is over.
+    and the job, detached or not, is followed until it is over; `on_job` is given
+    its id first.
     """
     if not Path(job.cwd).is_dir():
         raise LlmctlError(f"directory not found: {job.cwd}", code=ErrorCode.FILE_NOT_FOUND)
@@ -252,12 +254,13 @@ def run(
         with process:
             try:
                 if on_event is not None:
-                    return follow(job.id, on_event)  # over, so the wrapper has exited too
+                    # Over, so the wrapper has exited too.
+                    return follow(job.id, on_event, on_job=on_job)
                 process.wait()
             except BaseException:
                 process.kill()  # as subprocess.run does when it is interrupted
                 raise
-    return result(job.id) if on_event is None else follow(job.id, on_event)
+    return result(job.id) if on_event is None else follow(job.id, on_event, on_job=on_job)
 
 
 def _held(job_id: str) -> bool:
@@ -500,12 +503,20 @@ def _over(job: Job) -> bool:
     return not _held(job.id)
 
 
-def follow(job_id: str, on_event: Callable[[dict[str, Any]], None]) -> AskResult:
+def follow(
+    job_id: str,
+    on_event: Callable[[dict[str, Any]], None],
+    *,
+    on_job: Callable[[str], None] | None = None,
+) -> AskResult:
     """Pass each event of `job_id`'s output to `on_event`, from the first, as it is
-    written, until the job is over; then return its result."""
+    written, until the job is over; then return its result. `on_job` is given the
+    job's id first, once it is known to exist."""
     job = load(job_id)
     if job is None:
         return result(job_id)  # which says it is unknown
+    if on_job is not None:
+        on_job(job_id)
     reader = FORMATS[output_format(job.output)]
     path = _dir(job_id) / "out.jsonl"
     read, rest = 0, b""

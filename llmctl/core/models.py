@@ -295,6 +295,13 @@ class AskResult(BaseModel):
     warnings: list[str] = Field(default_factory=list)
 
 
+class StreamJob(BaseModel):
+    """The first line of `harness ask --stream` or `harness result --follow`: the job it
+    follows, so a reader can cancel it or follow it again."""
+
+    job: str
+
+
 class StreamEvent(BaseModel):
     """A line of `harness ask --stream` or `harness result --follow`: one event of the
     harness's output, as it was written. Stream-json events are as the harness printed
@@ -329,8 +336,8 @@ class ExitCodeInfo(BaseModel):
 
 class StreamSchema(BaseModel):
     """What a command prints with an option that makes it stream: one JSON document per
-    line, each matching `line`, the last its result; a failure ends it with the error
-    document on one line instead."""
+    line, each matching `line`: the first names the job, the last is its result; a
+    failure ends it with the error document on one line instead."""
 
     option: str
     line: dict[str, Any]

@@ -90,7 +90,7 @@ def test_ask_stream_prints_each_event_as_it_comes_and_the_result_last(
     gate = tmp_path / "go"
     llmctl = Lines("harness", "ask", "agent", f"WAIT {gate}", "--stream")
     try:
-        first, second = llmctl.next(), llmctl.next()
+        named, first, second = llmctl.next(), llmctl.next(), llmctl.next()
         # Both read while the task still waits on the gate, so it has not ended.
         assert llmctl.process.poll() is None
         assert [job.state for job in jobs.listing().jobs] == ["running"]
@@ -106,8 +106,9 @@ def test_ask_stream_prints_each_event_as_it_comes_and_the_result_last(
     assert (result["state"], result["ok"]) == ("done", True)
     assert result["answer"].startswith(f"WAIT {gate}|new|auto-edit")
     assert result == json.loads(harness.result(result["job"]).model_dump_json())
+    assert named == {"job": result["job"]}  # first, so a reader can cancel or follow it
     assert llmctl.process.returncode == 0
-    _well_formed("harness ask", [first, second, *rest], machine_interface)
+    _well_formed("harness ask", [named, first, second, *rest], machine_interface)
 
 
 def test_result_follow_streams_a_detached_task_until_it_ends(served, tmp_path, machine_interface):
@@ -115,7 +116,7 @@ def test_result_follow_streams_a_detached_task_until_it_ends(served, tmp_path, m
     started = harness.ask("agent", f"WAIT {gate}", detach=True)
     llmctl = Lines("harness", "result", started.job, "--follow")
     try:
-        first, second = llmctl.next(), llmctl.next()
+        named, first, second = llmctl.next(), llmctl.next(), llmctl.next()
         assert llmctl.process.poll() is None
         assert harness.result(started.job).state == "running"
     finally:
@@ -126,8 +127,9 @@ def test_result_follow_streams_a_detached_task_until_it_ends(served, tmp_path, m
     assert [line["event"]["type"] for line in rest[:-1]] == ["assistant", "result"]
     result = rest[-1]["result"]
     assert (result["job"], result["state"]) == (started.job, "done")
+    assert named == {"job": started.job}
     assert llmctl.process.returncode == 0
-    _well_formed("harness result", [first, second, *rest], machine_interface)
+    _well_formed("harness result", [named, first, second, *rest], machine_interface)
 
 
 def test_ask_detached_with_stream_follows_it_and_a_later_follow_replays_it(served):
@@ -137,7 +139,8 @@ def test_ask_detached_with_stream_follows_it_and_a_later_follow_replays_it(serve
     result = streamed[-1]["result"]
     assert result["state"] == "done"
     assert jobs.load(result["job"]).detached
-    assert [line["event"]["type"] for line in streamed[:-1]] == [
+    assert streamed[0] == {"job": result["job"]}
+    assert [line["event"]["type"] for line in streamed[1:-1]] == [
         "system",
         "assistant",
         "result",
@@ -152,7 +155,7 @@ def test_a_failed_task_streams_its_result_last_and_exits_1(served):
     out = runner.invoke(cli.app, ["harness", "ask", "agent", "CRASH now", "--stream"])
     assert out.exit_code == 1
     streamed = [json.loads(line) for line in out.stdout.splitlines()]
-    assert [line["event"]["type"] for line in streamed[:-1]] == ["system"]
+    assert [line["event"]["type"] for line in streamed[1:-1]] == ["system"]
     result = streamed[-1]["result"]
     assert (result["state"], result["detail"]) == ("failed", "model server went away")
 
@@ -185,7 +188,7 @@ def test_a_text_harness_streams_each_line_of_its_output(served):
     out = runner.invoke(cli.app, ["harness", "ask", "plain", "go", "--stream"])
     assert out.exit_code == 0, out.output
     streamed = [json.loads(line) for line in out.stdout.splitlines()]
-    assert [line["event"] for line in streamed[:-1]] == [
+    assert [line["event"] for line in streamed[1:-1]] == [
         {"type": "text", "text": "one"},
         {"type": "text", "text": ""},
         {"type": "text", "text": "  two"},
@@ -201,7 +204,7 @@ def test_a_stream_json_line_that_is_not_an_event_is_not_passed_on(served):
     out = runner.invoke(cli.app, ["harness", "ask", "mixed", "go", "--stream"])
     assert out.exit_code == 0, out.output
     streamed = [json.loads(line) for line in out.stdout.splitlines()]
-    assert [line.get("event") for line in streamed[:-1]] == [{"type": "result"}]
+    assert [line.get("event") for line in streamed[1:-1]] == [{"type": "result"}]
 
 
 def test_a_stream_that_fails_ends_with_the_error_document_on_one_line(monkeypatch, capsys):

@@ -117,7 +117,7 @@ def test_the_commands_that_stream_say_with_which_option_and_what_each_line_is():
         "harness ask": "--stream",
         "harness result": "--follow",
     }
-    lines = {"StreamEvent", "StreamResult"}
+    lines = {"StreamJob", "StreamEvent", "StreamResult"}
     for stream in streams.values():
         choices = {json.dumps(choice) for choice in stream["line"]["anyOf"]}
         assert choices == {json.dumps({"$ref": f"#/$defs/{name}"}) for name in lines}

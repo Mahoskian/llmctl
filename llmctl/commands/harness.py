@@ -29,6 +29,7 @@ from ..core.models import (
     JobPrune,
     LlmctlError,
     StreamEvent,
+    StreamJob,
     StreamResult,
 )
 from ..core.schema import results, streams
@@ -150,6 +151,7 @@ def ask(
     host: str | None = None,
     port: int | None = None,
     on_event: Callable[[dict[str, Any]], None] | None = None,
+    on_job: Callable[[str], None] | None = None,
 ) -> AskResult:
     """Hand one task to a harness, with no terminal involved.
 
@@ -161,8 +163,9 @@ def ask(
     With `detach` it starts in tmux and returns at once with state "running";
     read it later with `result()`. With `on_event`, each event of its output is
     passed to it as it is written, and it returns once the task is over, even
-    with `detach`. Its `warnings` name any other job still running on the same
-    server, which makes both slow.
+    with `detach`; `on_job` is given the job's id before the first event. Its
+    `warnings` name any other job still running on the same server, which makes
+    both slow.
     """
     settings = env(host=host, port=port)
     job = jobs.build(
@@ -171,7 +174,7 @@ def ask(
     if shutil.which(job.command[0]) is None:
         raise LlmctlError(f"command not found: {job.command[0]}", code=ErrorCode.COMMAND_NOT_FOUND)
     warnings = jobs.busy_warnings(settings.url)  # before it starts: the others may end first
-    outcome = jobs.run(job, settings, detach=detach, on_event=on_event)
+    outcome = jobs.run(job, settings, detach=detach, on_event=on_event, on_job=on_job)
     outcome.warnings = warnings
     return outcome
 
@@ -182,14 +185,16 @@ def result(
     wait: bool = False,
     timeout: float = 3600.0,
     on_event: Callable[[dict[str, Any]], None] | None = None,
+    on_job: Callable[[str], None] | None = None,
 ) -> AskResult:
     """Where a task stands. With `wait`, block until it is no longer running.
 
     With `on_event`, each event of its output, from the first, is passed to it as
-    it is written, and it returns once the task is over, with no timeout.
+    it is written, and it returns once the task is over, with no timeout; `on_job`
+    is given the job's id first, once it is known to exist.
     """
     if on_event is not None:
-        return jobs.follow(job, on_event)
+        return jobs.follow(job, on_event, on_job=on_job)
     began = time.monotonic()
     current = jobs.result(job)
     while wait and current.state == "running" and time.monotonic() - began < timeout:
@@ -284,7 +289,7 @@ _FOLLOW = stream_option(
     "-f",
     help="Print each event as a JSON line, from the first, until it ends; then the result.",
 )
-_STREAM_LINES = (StreamEvent, StreamResult)
+_STREAM_LINES = (StreamJob, StreamEvent, StreamResult)
 
 
 @app.command("ask", no_args_is_help=True)
@@ -325,6 +330,7 @@ def ask_command(
         host=host,
         port=port,
         on_event=_print_event if stream else None,
+        on_job=_print_job if stream else None,
     )
     if stream:
         emit_line(StreamResult(result=outcome))
@@ -332,6 +338,10 @@ def ask_command(
         emit(outcome, as_json, views.show_ask)
     if outcome.state in ("failed", "lost"):
         raise typer.Exit(1)
+
+
+def _print_job(job: str) -> None:
+    emit_line(StreamJob(job=job))
 
 
 def _print_event(event: dict[str, Any]) -> None:
@@ -348,7 +358,12 @@ def result_command(
     as_json: bool = json_option(),
 ) -> None:
     """Show where a task stands, and its answer once it has one."""
-    outcome = result(job, wait=wait, on_event=_print_event if follow else None)
+    outcome = result(
+        job,
+        wait=wait,
+        on_event=_print_event if follow else None,
+        on_job=_print_job if follow else None,
+    )
     if follow:
         emit_line(StreamResult(result=outcome))
     else:
