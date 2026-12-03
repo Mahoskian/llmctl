@@ -382,3 +382,19 @@ def test_a_detached_task_runs_on_when_its_stream_is_not_read(served, tmp_path):
         gate.touch()
     _until(lambda: harness.result(job).state != "running")
     assert harness.result(job).answer == "ok"
+
+
+def test_an_event_with_a_lone_surrogate_is_streamed_with_it_replaced(served):
+    # Valid JSON, which a harness writes for a file name that is not UTF-8, but which UTF-8
+    # cannot hold, so it cannot be written out as it stands.
+    lines = ['{"type": "tool", "out": "caf\\udce9"}', '{"type": "result", "result": "a \\ud83d"}']
+    _add_harness("odd", "printf '%s\\n' " + " ".join(f"'{line}'" for line in lines), "stream-json")
+    out = runner.invoke(cli.app, ["harness", "ask", "odd", "go", "--stream"])
+    assert out.exit_code == 0, out.output
+    streamed = [json.loads(line) for line in out.stdout.splitlines()]
+    assert streamed[1]["event"] == {"type": "tool", "out": "caf\ufffd"}
+    assert streamed[-1]["result"]["answer"] == "a \ufffd"
+
+    again = runner.invoke(cli.app, ["harness", "result", streamed[0]["job"], "--follow"])
+    assert again.exit_code == 0, again.output
+    assert [json.loads(line) for line in again.stdout.splitlines()] == streamed

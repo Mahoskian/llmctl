@@ -19,6 +19,7 @@ import contextlib
 import fcntl
 import json
 import os
+import re
 import secrets
 import shutil
 import signal
@@ -51,6 +52,8 @@ SUMMARY_VERSION = 2
 FOLLOW_INTERVAL = 0.25
 # Seconds a foreground run that is stopped gets to end after SIGTERM, before SIGKILL.
 STOP_GRACE = 2.0
+# Half of a UTF-16 surrogate pair on its own: a JSON escape can spell one, UTF-8 cannot hold it.
+_LONE_SURROGATE = re.compile("[\ud800-\udfff]")
 
 
 class Boot(BaseModel):
@@ -322,12 +325,22 @@ def _held(job_id: str) -> bool:
 
 
 def _event(line: str) -> dict[str, Any] | None:
-    """The JSON event on `line`; None for a line that is not a JSON object."""
+    """The JSON event on `line`; None for a line that is not a JSON object.
+
+    A lone surrogate in it is replaced with U+FFFD, as bytes that are not UTF-8 are,
+    so the event can be written out as JSON again.
+    """
     try:
         event = json.loads(line)
     except ValueError:
         return None
-    return event if isinstance(event, dict) else None
+    if not isinstance(event, dict):
+        return None
+    if "\\u" in line:  # only an escape can spell a surrogate
+        text = json.dumps(event, ensure_ascii=False)
+        if _LONE_SURROGATE.search(text):
+            event = json.loads(_LONE_SURROGATE.sub("\ufffd", text))
+    return event
 
 
 def _events(path: Path) -> list[dict[str, Any]]:
