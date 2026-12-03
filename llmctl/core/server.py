@@ -107,9 +107,10 @@ def probe(url: str) -> Probe | None:
         return None
     try:
         props = _get(f"{url}/props")
-    except (urllib.error.URLError, OSError, ValueError):
+        return Probe(
+            model=props.get("model_path") or props.get("model_alias"),
+            ctx=(props.get("default_generation_settings") or {}).get("n_ctx"),
+        )
+    except (urllib.error.URLError, OSError, ValueError, AttributeError):
+        # It said it is healthy, so it is up; /props of another shape only leaves these blank.
         return Probe()
-    return Probe(
-        model=props.get("model_path") or props.get("model_alias"),
-        ctx=(props.get("default_generation_settings") or {}).get("n_ctx"),
-    )

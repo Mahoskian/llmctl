@@ -9,12 +9,13 @@ import pickle
 import re
 import shutil
 from pathlib import Path
+from urllib.parse import urlparse
 
 import pytest
 
 from llmctl import cli
 from llmctl.commands import harness, model, restart, start
-from llmctl.core import bench, config, harnesses, jobs
+from llmctl.core import bench, config, harnesses, jobs, server
 from llmctl.core.errors import ErrorCode, ExitCode
 from llmctl.core.models import LlmctlError
 from llmctl.core.tmux import SessionExists, TmuxError, TmuxSession
@@ -202,6 +203,26 @@ def test_harness_prune_on_a_first_run_creates_the_config(monkeypatch, capsys):
     assert exit_info.value.code == 0
     assert capsys.readouterr().err == ""
     assert config.config_path().exists()
+
+
+@pytest.mark.parametrize(
+    "props",
+    [
+        {"model_path": 5, "default_generation_settings": {"n_ctx": "lots"}},
+        {"default_generation_settings": "lots"},
+        ["not", "an", "object"],
+    ],
+)
+def test_a_server_with_odd_props_is_up_with_no_details(props, monkeypatch, capsys):
+    # Something else on the port that says it is healthy but answers /props its own way.
+    answers = {"/health": {"status": "ok"}, "/props": props}
+    monkeypatch.setattr(server, "_get", lambda url, timeout=2.0: answers[urlparse(url).path])
+    assert server.probe("http://127.0.0.1:1") == server.Probe()
+    monkeypatch.setattr("sys.argv", ["llmctl", "status"])
+    with pytest.raises(SystemExit) as exit_info:
+        cli.main()
+    assert exit_info.value.code == 0
+    assert capsys.readouterr().err == ""
 
 
 @needs_tmux
