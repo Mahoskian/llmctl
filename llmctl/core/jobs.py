@@ -58,6 +58,7 @@ class Job(BaseModel):
     prompt: str
     cwd: str
     command: list[str]
+    url: str | None = None  # the server it was sent to; unknown for a job written before
     session_id: str | None = None
     approval: str | None = None
     worktree: str | None = None
@@ -174,6 +175,7 @@ def build(
         prompt=prompt,
         cwd=cwd,
         command=command,
+        url=settings.url,
         session_id=session_id,
         approval=approval,
         worktree=worktree,

@@ -85,6 +85,7 @@ def test_ask_runs_the_task_and_returns_its_answer(served, fake):
     assert (result.input_tokens, result.output_tokens) == (9000, 40)
     assert result.session_id and result.output_path.exists()
     assert harness.result(result.job) == result  # readable again later
+    assert jobs.load(result.job).url == url  # the server it went to, kept with the job
 
 
 def test_resume_by_job_id_continues_the_conversation_where_it_ran(served, tmp_path, monkeypatch):
