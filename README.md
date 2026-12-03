@@ -80,6 +80,9 @@ status.run().state  # "running"
 Under `--json` a failure prints `{"error": {"code": ..., "message": ..., "hint": ...}}`
 on stdout in place of the result, and the one-line error on stderr as usual. The
 code is stable, and the exit code is that of its class (see `llmctl/core/errors.py`).
+A command whose result itself reports the failure (a server that did not start, a
+harness job that failed, a tool check that did not pass, `status` with no server up)
+prints that result and exits 1, with no error document.
 
 ## Configuration
 
