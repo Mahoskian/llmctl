@@ -6,6 +6,8 @@ Each task gets a directory under the state dir:
     out.jsonl    the harness's output, one JSON event per line as it happens
     err.log      its stderr
     exit         its exit code, written when it ends
+    lock         held while a foreground task runs (a detached one has its tmux session)
+    summary.json its result, kept the first time it is read as finished
 
 A foreground task and a detached one write the same files, so `result` reads
 both the same way, and a task can be read back long after it ran.
@@ -13,12 +15,15 @@ both the same way, and a task can be read back long after it ran.
 
 from __future__ import annotations
 
+import contextlib
+import fcntl
 import json
 import os
 import secrets
+import shutil
 import subprocess
 import uuid
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -26,12 +31,25 @@ from pydantic import BaseModel
 
 from . import config
 from .errors import ErrorCode
-from .models import AskResult, HarnessEnv, JobList, LlmctlError
-from .tmux import TmuxError, TmuxSession
+from .models import AskResult, HarnessEnv, JobList, JobPrune, LlmctlError
+from .tmux import TmuxError, TmuxServer, TmuxSession
 
 # Runs the harness, keeps its stderr and exit code, and copies its output to the
 # terminal as well as the file so a detached job can be watched in tmux.
 WRAPPER = '{ "$@" 2>"$LLMCTL_ERR"; echo $? >"$LLMCTL_EXIT"; } | tee "$LLMCTL_OUT"'
+
+LOCK = "lock"
+SUMMARY = "summary.json"
+# Raise it whenever result() reads a job differently: summaries kept under an
+# older number are then ignored and rebuilt from the job's output.
+SUMMARY_VERSION = 1
+
+
+class Boot(BaseModel):
+    """A machine, and the run of its kernel since it last booted."""
+
+    machine: str
+    id: str
 
 
 class Job(BaseModel):
@@ -46,6 +64,8 @@ class Job(BaseModel):
     started_at: datetime
     detached: bool = False
     tmux_session: str | None = None
+    tmux_server: TmuxServer | None = None  # the one that holds the session
+    boot: Boot | None = None  # where it started; a later boot there proves it over
 
 
 def jobs_dir() -> Path:
@@ -61,6 +81,14 @@ def load(job_id: str) -> Job | None:
         return Job.model_validate_json((_dir(job_id) / "job.json").read_text())
     except (OSError, ValueError):
         return None
+
+
+def _new_id() -> str:
+    """A job id no earlier job has used, so a new run never reads an old one's files."""
+    while True:
+        job_id = secrets.token_hex(3)
+        if not _dir(job_id).exists():
+            return job_id
 
 
 def build(
@@ -136,7 +164,7 @@ def build(
         ) from exc
     command += [*(extra or []), prompt]
     return Job(
-        id=secrets.token_hex(3),
+        id=_new_id(),
         harness=name,
         prompt=prompt,
         cwd=cwd,
@@ -169,6 +197,7 @@ def run(job: Job, settings: HarnessEnv, *, detach: bool = False) -> AskResult:
         raise LlmctlError(f"directory not found: {job.cwd}", code=ErrorCode.FILE_NOT_FOUND)
     env = {**settings.variables, **_paths(job.id)}
     wrapped = ["sh", "-c", WRAPPER, "sh", *job.command]
+    job.boot = _boot()
     if detach:
         session = TmuxSession(name=f"{config.load().session}-job-{job.id}")
         job.detached, job.tmux_session = True, session.name
@@ -177,12 +206,41 @@ def run(job: Job, settings: HarnessEnv, *, detach: bool = False) -> AskResult:
             session.create_interactive(wrapped, cwd=job.cwd, env=env)
         except TmuxError as exc:
             raise LlmctlError(str(exc), code=ErrorCode.TMUX_FAILED) from exc
-    else:
+        # A later llmctl may talk to another tmux server; prune asks this one.
+        job.tmux_server = session.server()
         _save(job)
-        subprocess.run(
-            wrapped, cwd=job.cwd, env={**os.environ, **env}, stdout=subprocess.DEVNULL, check=False
-        )
+    else:
+        _dir(job.id).mkdir(parents=True, exist_ok=True)
+        with open(_dir(job.id) / LOCK, "w") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            _save(job)
+            # The lock is the wrapper's stderr, so sh and tee hold it until the
+            # output is all written, even if this process is killed first. The
+            # harness sends its stderr to err.log instead, so it does not hold
+            # the lock; a process it leaves behind still holding its output does
+            # keep tee, and so the job, running until that process exits.
+            subprocess.run(
+                wrapped,
+                cwd=job.cwd,
+                env={**os.environ, **env},
+                stdout=subprocess.DEVNULL,
+                stderr=lock,
+                check=False,
+            )
     return result(job.id)
+
+
+def _held(job_id: str) -> bool:
+    """True while a foreground run of `job_id` still holds its lock."""
+    try:
+        with open(_dir(job_id) / LOCK) as lock:
+            try:
+                fcntl.flock(lock, fcntl.LOCK_SH | fcntl.LOCK_NB)
+            except BlockingIOError:
+                return True
+            return False
+    except OSError:
+        return False
 
 
 def _events(path: Path) -> list[dict[str, Any]]:
@@ -218,8 +276,52 @@ def _tail(path: Path, lines: int = 5) -> str:
         return ""
 
 
+def _over(job: Job) -> bool:
+    """True once nothing of `job` runs any more, so its output file is complete.
+
+    The exit code is written before tee has copied the last of the output, so
+    an exit code alone does not mean the output is all there yet.
+    """
+    if job.tmux_session and TmuxSession(name=job.tmux_session).exists():
+        return False
+    return not _held(job.id)
+
+
+class _Summary(BaseModel):
+    version: int
+    result: AskResult
+
+
+def _summary(job_id: str) -> AskResult | None:
+    """The result kept when the job was first read as finished, if there is one."""
+    try:
+        kept = _Summary.model_validate_json((_dir(job_id) / SUMMARY).read_text())
+    except (OSError, ValueError):
+        return None  # none yet, or unreadable: read the output again and rewrite it
+    if kept.version != SUMMARY_VERSION:
+        return None  # read the old way: read the output again and rewrite it
+    kept.result.output_path = _dir(job_id) / "out.jsonl"  # still right if the state dir moved
+    return kept.result
+
+
+def _keep_summary(job_id: str, out: AskResult) -> None:
+    """Write `out` as the job's summary; a reader never sees half of one."""
+    partial = _dir(job_id) / f".{SUMMARY}.{secrets.token_hex(4)}"
+    try:
+        partial.write_text(_Summary(version=SUMMARY_VERSION, result=out).model_dump_json(indent=2))
+        os.replace(partial, _dir(job_id) / SUMMARY)
+    except OSError:
+        # Not kept (read-only, disk full): the next read parses the output again.
+        with contextlib.suppress(OSError):
+            partial.unlink(missing_ok=True)
+
+
 def result(job_id: str) -> AskResult:
-    """Where `job_id` stands, read from its files."""
+    """Where `job_id` stands, read from its files.
+
+    A finished job's result is kept in its summary file the first time it is
+    read, so later reads do not parse its output again.
+    """
     job = load(job_id)
     if job is None:
         raise LlmctlError(
@@ -228,6 +330,9 @@ def result(job_id: str) -> AskResult:
             hint="see 'llmctl harness jobs'",
         )
     folder = _dir(job_id)
+    cached = _summary(job_id)
+    if cached is not None:
+        return cached
     out = AskResult(
         job=job.id,
         harness=job.harness,
@@ -240,7 +345,8 @@ def result(job_id: str) -> AskResult:
         started_at=job.started_at,
         output_path=folder / "out.jsonl",
     )
-    events = _events(out.output_path)
+    # Asked before the output is read: only then does it vouch for what is read.
+    over = _over(job)
     try:
         out.exit_code = int((folder / "exit").read_text().strip())
     except (OSError, ValueError):
@@ -248,8 +354,10 @@ def result(job_id: str) -> AskResult:
 
     if out.exit_code is None:
         session = TmuxSession(name=job.tmux_session) if job.tmux_session else None
-        if session is not None and session.exists():
-            out.tmux_session = session.name
+        in_tmux = session is not None and session.exists()
+        if in_tmux or _held(job_id):
+            out.tmux_session = session.name if in_tmux else None
+            events = _events(out.output_path)
             said = [text for e in events if e.get("type") == "assistant" and (text := _text(e))]
             out.detail = f"{len(events)} events so far" + (
                 f"; last: {said[-1][:200]}" if said else ""
@@ -261,6 +369,7 @@ def result(job_id: str) -> AskResult:
             )
         return out
 
+    events = _events(out.output_path)
     final = next((e for e in reversed(events) if e.get("type") == "result"), None)
     if final is not None:
         out.answer = final.get("result") if isinstance(final.get("result"), str) else None
@@ -282,23 +391,88 @@ def result(job_id: str) -> AskResult:
     out.state = "done" if out.ok else "failed"
     if not out.ok:
         out.detail = _tail(folder / "err.log") or f"exit code {out.exit_code}, no answer"
+    if over:
+        _keep_summary(job_id, out)
     return out
+
+
+def _ids() -> list[str]:
+    """Every job that has a folder, in no particular order."""
+    try:
+        return [p.name for p in jobs_dir().iterdir() if (p / "job.json").exists()]
+    except OSError:
+        return []
 
 
 def listing(limit: int = 20) -> JobList:
     """The most recent jobs, newest first."""
     found = []
-    try:
-        ids = [p.name for p in jobs_dir().iterdir() if (p / "job.json").exists()]
-    except OSError:
-        ids = []
-    for job_id in ids:
+    for job_id in _ids():
         try:
             found.append(result(job_id))
         except LlmctlError:
             continue
     found.sort(key=lambda r: r.started_at, reverse=True)
     return JobList(jobs=found[:limit])
+
+
+def _boot() -> Boot | None:
+    """This machine and its boot, or None where they cannot be read (not Linux)."""
+    try:
+        machine = Path("/etc/machine-id").read_text().strip()
+        boot_id = Path("/proc/sys/kernel/random/boot_id").read_text().strip()
+    except OSError:
+        return None
+    return Boot(machine=machine, id=boot_id) if machine and boot_id else None
+
+
+def _stopped(job_id: str) -> bool:
+    """True if a job read as lost has surely stopped, so prune may remove it.
+
+    A detached job also reads as lost when this process's tmux client asks
+    another server than the one holding its session (another socket, a private
+    /tmp, no tmux on PATH). Only that same server answering without the session
+    shows the job has stopped, or the machine it started on having booted since,
+    as seen from that same machine; otherwise it is kept.
+    """
+    job = load(job_id)
+    if job is None:
+        return False
+    if not job.tmux_session:
+        return True  # a foreground job: it holds no lock, so nothing of it runs
+    now = _boot()
+    if job.boot and now and job.boot.machine == now.machine and job.boot.id != now.id:
+        return True  # nothing outlives a reboot
+    return job.tmux_server is not None and TmuxSession(name=job.tmux_session).missing_from(
+        job.tmux_server
+    )
+
+
+def prune(older_than: timedelta) -> JobPrune:
+    """Remove the folders of finished jobs started more than `older_than` ago."""
+    before = datetime.now(UTC) - older_than
+    removed = []
+    for job_id in _ids():
+        try:
+            current = result(job_id)
+        except LlmctlError:
+            continue
+        started = current.started_at
+        try:
+            if started.tzinfo is None:
+                started = started.astimezone()  # written without a zone: take it as local time
+            if current.state == "running" or started >= before:
+                continue
+        except (ValueError, OverflowError):
+            continue  # a start time out of range (hand-written): kept rather than guessed
+        if current.state == "lost" and not _stopped(job_id):
+            continue
+        try:
+            shutil.rmtree(_dir(job_id))
+        except OSError:
+            continue  # left for the next prune; the rest still go
+        removed.append(job_id)
+    return JobPrune(removed=sorted(removed), before=before)
 
 
 def cancel(job_id: str) -> AskResult:

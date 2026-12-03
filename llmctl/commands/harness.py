@@ -1,6 +1,6 @@
 """`llmctl harness` -- agent harnesses pointed at the server.
 
-list, run, stop, ask, result, jobs, cancel, env, add, remove, prune.
+list, run, stop, ask, result, jobs (and jobs prune), cancel, env, add, remove, prune.
 """
 
 from __future__ import annotations
@@ -8,8 +8,10 @@ from __future__ import annotations
 import os
 import shutil
 import time
+from datetime import timedelta
 
 import typer
+from typer.core import TyperGroup
 
 from ..core import config, harnesses, jobs, server
 from ..core.controller import Controller
@@ -22,15 +24,38 @@ from ..core.models import (
     HarnessSession,
     HarnessStop,
     JobList,
+    JobPrune,
     LlmctlError,
 )
-from ..ui import views
+from ..ui import console, views
 from ..ui.console import emit, json_option
 
-app = typer.Typer(no_args_is_help=True, help="Open an agent harness against the running server.")
+
+class HarnessGroup(TyperGroup):
+    """`harness`, with `jobs` listed beside `result` although it is a group."""
+
+    def list_commands(self, ctx) -> list[str]:
+        names = super().list_commands(ctx)  # typer puts groups after the plain verbs
+        names.remove("jobs")
+        names.insert(names.index("result") + 1, "jobs")
+        return names
+
+
+app = typer.Typer(
+    cls=HarnessGroup,
+    no_args_is_help=True,
+    help="Open an agent harness against the running server.",
+)
+
+# `harness jobs` run bare lists the tasks; `harness jobs prune` removes old ones.
+jobs_app = typer.Typer(help="List recent tasks, newest first, or prune old ones.")
+app.add_typer(jobs_app, name="jobs")
 
 # Everything after the first positional belongs to the harness, flags included.
 PASS_THROUGH = {"allow_interspersed_args": False, "ignore_unknown_options": True}
+
+# About 270 years; much more and the cut-off date falls before the year 1.
+PRUNE_MAX_DAYS = 100_000
 
 
 def env(*, host: str | None = None, port: int | None = None) -> HarnessEnv:
@@ -154,6 +179,15 @@ def job_list(limit: int = 20) -> JobList:
     return jobs.listing(limit)
 
 
+def job_prune(days: int = 30) -> JobPrune:
+    """Remove finished tasks started more than `days` days ago; running ones stay."""
+    if not 1 <= days <= PRUNE_MAX_DAYS:
+        raise LlmctlError(
+            f"days must be from 1 to {PRUNE_MAX_DAYS}, not {days}", code=ErrorCode.INVALID_ARGUMENT
+        )
+    return jobs.prune(timedelta(days=days))
+
+
 def cancel(job: str) -> AskResult:
     """Stop a detached task that is still running."""
     return jobs.cancel(job)
@@ -266,13 +300,41 @@ def result_command(
         raise typer.Exit(1)
 
 
-@app.command("jobs")
+@jobs_app.callback(invoke_without_command=True)
 def jobs_command(
-    limit: int = typer.Option(20, "--limit", "-n", help="How many to show."),
-    as_json: bool = json_option(),
+    ctx: typer.Context,
+    limit: int | None = typer.Option(
+        None, "--limit", "-n", help="How many to show (default 20).", show_default=False
+    ),
+    as_json: bool = json_option("Machine-readable output, of the listing or of prune."),
 ) -> None:
     """List recent tasks, newest first."""
-    emit(job_list(limit), as_json, views.show_jobs)
+    if ctx.invoked_subcommand is None:
+        emit(job_list(20 if limit is None else limit), as_json, views.show_jobs)
+    elif limit is not None:  # refused rather than ignored: prune takes no limit
+        raise typer.BadParameter(
+            f"it limits the listing; 'jobs {ctx.invoked_subcommand}' takes none",
+            param_hint="'--limit'",
+        )
+
+
+@jobs_app.command("prune")
+def jobs_prune_command(
+    ctx: typer.Context,
+    days: int = typer.Option(
+        30,
+        "--days",
+        min=1,
+        max=PRUNE_MAX_DAYS,
+        help="Remove finished tasks started more than this many days ago.",
+    ),
+    as_json: bool = json_option(),
+) -> None:
+    """Remove old finished tasks and their output; running ones are kept."""
+    if ctx.parent.params["as_json"]:  # `jobs --json prune` asks for it too
+        # prune's own --json, parsed after the group's, noted False for a failure
+        as_json = console.json_requested = True
+    emit(job_prune(days), as_json, views.show_job_prune)
 
 
 @app.command("cancel", no_args_is_help=True)

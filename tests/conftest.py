@@ -222,9 +222,10 @@ approvals = ["plan", "auto-edit", "yolo"]
 command = ["{agent}"]
 """
     )
+    # The tmux environment the sessions are made in. A test may point $TMUX or
+    # $TMUX_TMPDIR elsewhere, and its monkeypatch is undone only after this cleanup.
+    env = dict(os.environ)
     yield port
-    # A test may have pointed $TMUX elsewhere; always talk to the real server.
-    env = {key: value for key, value in os.environ.items() if key != "TMUX"}
     listed = subprocess.run(
         ["tmux", "list-sessions", "-F", "#{session_name}"], capture_output=True, text=True, env=env
     )

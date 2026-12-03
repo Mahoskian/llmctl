@@ -57,6 +57,8 @@ llmctl harness ask qwen -r <job> "now add a test"  # continue that conversation
 llmctl harness ask qwen -d "long task"             # detached; returns a job id
 llmctl harness result <job> --wait                 # its state and answer
 llmctl harness jobs                                # recent tasks
+llmctl harness jobs prune                          # remove finished tasks over 30 days old
+llmctl harness jobs prune --days 7                 # ... or over 7; running ones always stay
 
 llmctl harness add mine my-agent --url {url} --model {model}
 llmctl harness run -- <command>   # any other command, with the variables set
