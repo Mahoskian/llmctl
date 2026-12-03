@@ -103,6 +103,17 @@ def test_interrupt_reaches_a_program_run_under_a_shell(fake, tmp_path):
     assert not session.exists()
 
 
+def test_interrupt_takes_the_oldest_pane_by_number_not_by_text(monkeypatch):
+    # Pane ids count up across the whole tmux server, so %100 is younger than %99.
+    listed = subprocess.CompletedProcess([], 0, stdout="%100 222 0\n%99 111 0\n", stderr="")
+    monkeypatch.setattr(TmuxSession, "_run", lambda self, *args: listed)
+    signalled = []
+    monkeypatch.setattr(os, "killpg", lambda group, sig: signalled.append((group, sig)))
+
+    assert TmuxSession(name="unused").interrupt()
+    assert signalled == [(111, signal.SIGINT)]
+
+
 def test_interrupt_leaves_a_pane_alone_once_its_program_exited(fake, tmp_path):
     # Under remain-on-exit the dead pane keeps its pid, which may name another process's
     # group by now. Here a child the program left behind keeps that group alive.
