@@ -10,6 +10,7 @@ from ..core import config, server
 from ..core.controller import START_TIMEOUT, Controller
 from ..core.errors import ErrorCode
 from ..core.models import LlmctlError, ServePlan, StartResult
+from ..core.schema import results
 from ..ui import views
 from ..ui.console import emit, json_option
 
@@ -70,6 +71,7 @@ def foreground(serve_plan: ServePlan) -> None:
     os.execv(serve_plan.command[0], serve_plan.command)
 
 
+@results(StartResult, ServePlan)
 def command(
     name: str = typer.Argument(..., help="Model name, as shown by `llmctl model list`."),
     ctx: int | None = typer.Option(None, "--ctx", "-c", help="Context size in tokens."),

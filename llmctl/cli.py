@@ -17,7 +17,8 @@ from __future__ import annotations
 import typer
 from typer.core import TyperGroup
 
-from .commands import attach, bench, harness, logs, model, restart, start, status, stop
+from . import __version__
+from .commands import attach, bench, harness, logs, model, restart, schema, start, status, stop
 from .core.errors import LlmctlError
 from .ui import console, helptree
 from .ui.console import fail
@@ -36,6 +37,26 @@ app = typer.Typer(
     help="Launch and inspect local llama.cpp model servers.",
 )
 
+
+def _show_version(value: bool) -> None:
+    if value:
+        typer.echo(f"llmctl {__version__}")
+        raise typer.Exit()
+
+
+@app.callback()
+def root(
+    version: bool = typer.Option(
+        False,
+        "--version",
+        help="Show the version and exit.",
+        callback=_show_version,
+        is_eager=True,
+    ),
+) -> None:
+    """Options that come before the verb."""
+
+
 # The server's lifecycle stays flat: these are typed constantly.
 app.command("start", no_args_is_help=True)(start.command)
 app.command("stop")(stop.command)
@@ -43,6 +64,7 @@ app.command("restart")(restart.command)
 app.command("status")(status.command)
 app.command("attach")(attach.command)
 app.command("logs")(logs.command)
+app.command("schema")(schema.command)
 
 # Everything else is grouped by concept. A group run bare prints its help.
 app.add_typer(model.app, name="model")

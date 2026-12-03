@@ -15,6 +15,7 @@ from ..core.models import (
     RemoveResult,
     ScanResult,
 )
+from ..core.schema import results
 from ..ui import views
 from ..ui.console import emit, json_option
 
@@ -67,6 +68,7 @@ def prune() -> PruneResult:
 
 
 @app.command("list")
+@results(ModelList)
 def list_command(
     as_json: bool = json_option(),
 ) -> None:
@@ -75,6 +77,7 @@ def list_command(
 
 
 @app.command("add", no_args_is_help=True)
+@results(AddResult)
 def add_command(
     file: Path = typer.Argument(..., help="Path to a .gguf model file."),
     name: str | None = typer.Option(None, "--name", help="Name to use (default: from the file)."),
@@ -90,6 +93,7 @@ def add_command(
 
 
 @app.command("scan")
+@results(ScanResult)
 def scan_command(
     directory: Path | None = typer.Argument(None, help="Folder to search (default: LM Studio's)."),
     add_new: bool = typer.Option(False, "--add", help="Register every model not yet configured."),
@@ -100,6 +104,7 @@ def scan_command(
 
 
 @app.command("remove", no_args_is_help=True)
+@results(RemoveResult)
 def remove_command(
     name: str = typer.Argument(..., help="Model name, as shown by `llmctl model list`."),
     delete_files: bool = typer.Option(
@@ -112,6 +117,7 @@ def remove_command(
 
 
 @app.command("prune")
+@results(PruneResult)
 def prune_command(
     as_json: bool = json_option(),
 ) -> None:

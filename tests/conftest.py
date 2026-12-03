@@ -1,19 +1,40 @@
-"""Fixtures: an isolated config and a stand-in llama-server.
+"""Fixtures: an isolated config, a stand-in llama-server, and a check of --json output.
 
 The stand-in is a real process that tmux launches, so the lifecycle tests
 exercise the same path as production: session, log file, health checks.
+
+Every result and error document a test has a command print under --json is
+checked against `llmctl schema`, so the schema is tested by every command the
+suite runs, including ones added later.
 """
 
 from __future__ import annotations
 
+import importlib
+import json
 import os
+import pkgutil
 import socket
 import subprocess
 import sys
 from pathlib import Path
 
+import jsonschema
 import pytest
 import typer.rich_utils
+
+# Newer typer vendors click and exposes no public way to the running command's context;
+# older typer, which pyproject.toml still allows, runs on click itself.
+try:
+    from typer._click.globals import get_current_context
+except ImportError:
+    from click import get_current_context
+
+import llmctl.commands
+from llmctl import cli
+from llmctl.commands import schema
+from llmctl.core.models import ErrorDocument
+from llmctl.ui import console
 
 SAMPLE_CONFIG = """\
 # A config with a few models, as a user's might look.
@@ -159,6 +180,71 @@ emit({{
     "permission_denials": [{{"tool_name": "run_shell_command"}}] if "DENY" in prompt else [],
 }})
 '''
+
+
+def schema_problem(document: dict, path: str | None, text: str) -> str | None:
+    """Why `text`, printed by command `path` under --json, does not match the schema
+    `document`; None when it does. A None path means an error document."""
+    if path is None:
+        expected = document["error"]
+    elif path not in document["commands"]:
+        return f"'{path}' printed a result under --json but is not in the schema"
+    elif (expected := document["commands"][path]) is None:
+        return f"'{path}' printed a result under --json but its schema is null"
+    try:
+        jsonschema.Draft202012Validator(expected).validate(json.loads(text))
+    except jsonschema.ValidationError as error:
+        return f"'{path or 'error document'}' does not match the schema: {error.message}"
+    return None
+
+
+@pytest.fixture(scope="session")
+def machine_interface() -> dict:
+    """What `llmctl schema` prints, as a program reads it."""
+    return json.loads(schema.run().model_dump_json())
+
+
+def _command_path() -> str | None:
+    """The running command's path below the root, e.g. "model list"; None outside one."""
+    names = []
+    context = get_current_context(silent=True)
+    if context is None:  # a test that called a typer wrapper as a plain function
+        return None
+    while context.parent is not None:
+        names.append(context.info_name)
+        context = context.parent
+    return " ".join(reversed(names))
+
+
+@pytest.fixture(autouse=True)
+def json_output_matches_the_schema(monkeypatch, machine_interface):
+    """Yields the (command path, result model name) of each result it checked."""
+    problems: list[str] = []
+    checked: list[tuple[str, str]] = []
+
+    def checked_emit(result, as_json, render):
+        if as_json and (path := _command_path()) is not None:
+            text = result.model_dump_json()  # as console.emit writes it, less the indent
+            if problem := schema_problem(machine_interface, path, text):
+                problems.append(problem)
+            checked.append((path, type(result).__name__))
+        console.emit(result, as_json, render)
+
+    def checked_fail(error, as_json=False):
+        if as_json:
+            text = ErrorDocument.of(error).model_dump_json()
+            if problem := schema_problem(machine_interface, None, text):
+                problems.append(problem)
+        console.fail(error, as_json=as_json)
+
+    # Each command module imported emit by name, so it is replaced where it is looked up.
+    for info in pkgutil.iter_modules(llmctl.commands.__path__):
+        module = importlib.import_module(f"llmctl.commands.{info.name}")
+        if getattr(module, "emit", None) is console.emit:
+            monkeypatch.setattr(module, "emit", checked_emit)
+    monkeypatch.setattr(cli, "fail", checked_fail)
+    yield checked
+    assert problems == []
 
 
 def _free_port() -> int:
