@@ -156,6 +156,10 @@ emit({{"type": "system", "subtype": "init", "session_id": session}})
 if "SLOW" in prompt:
     say("thinking")
     time.sleep(30)
+if prompt.startswith("WAIT "):  # until the file named after it exists
+    say("waiting")
+    while not os.path.exists(prompt[5:]):
+        time.sleep(0.05)
 if "CRASH" in prompt:
     print("model server went away", file=sys.stderr)
     sys.exit(3)

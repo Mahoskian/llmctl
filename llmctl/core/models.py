@@ -293,6 +293,20 @@ class AskResult(BaseModel):
     output_path: Path
 
 
+class StreamEvent(BaseModel):
+    """A line of `harness ask --stream` or `harness result --follow`: one event of the
+    harness's output, as it was written. Stream-json events are as the harness printed
+    them; a text harness's output comes as {"type": "text", "text": <one line>}."""
+
+    event: dict[str, Any]
+
+
+class StreamResult(BaseModel):
+    """The last line of such a stream: the task's result, once it is over."""
+
+    result: AskResult
+
+
 class JobList(BaseModel):
     jobs: list[AskResult]
 

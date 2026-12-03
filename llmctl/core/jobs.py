@@ -22,7 +22,9 @@ import os
 import secrets
 import shutil
 import subprocess
+import time
 import uuid
+from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any, Protocol
@@ -43,6 +45,8 @@ SUMMARY = "summary.json"
 # Raise it whenever result() reads a job differently: summaries kept under an
 # older number are then ignored and rebuilt from the job's output.
 SUMMARY_VERSION = 2
+# Seconds a follower waits before it looks for more output.
+FOLLOW_INTERVAL = 0.25
 
 
 class Boot(BaseModel):
@@ -197,8 +201,18 @@ def _save(job: Job) -> None:
     (folder / "job.json").write_text(job.model_dump_json(indent=2))
 
 
-def run(job: Job, settings: HarnessEnv, *, detach: bool = False) -> AskResult:
-    """Run `job`: to completion, or detached in its own tmux session."""
+def run(
+    job: Job,
+    settings: HarnessEnv,
+    *,
+    detach: bool = False,
+    on_event: Callable[[dict[str, Any]], None] | None = None,
+) -> AskResult:
+    """Run `job`: to completion, or detached in its own tmux session.
+
+    With `on_event`, each event of its output is passed to it as it is written,
+    and the job, detached or not, is followed until it is over.
+    """
     if not Path(job.cwd).is_dir():
         raise LlmctlError(f"directory not found: {job.cwd}", code=ErrorCode.FILE_NOT_FOUND)
     env = {**settings.variables, **_paths(job.id)}
@@ -235,11 +249,13 @@ def run(job: Job, settings: HarnessEnv, *, detach: bool = False) -> AskResult:
         # Closing this copy of the lock leaves it held: the wrapper has its own.
         with process:
             try:
+                if on_event is not None:
+                    return follow(job.id, on_event)  # over, so the wrapper has exited too
                 process.wait()
             except BaseException:
                 process.kill()  # as subprocess.run does when it is interrupted
                 raise
-    return result(job.id)
+    return result(job.id) if on_event is None else follow(job.id, on_event)
 
 
 def _held(job_id: str) -> bool:
@@ -255,20 +271,22 @@ def _held(job_id: str) -> bool:
         return False
 
 
+def _event(line: str) -> dict[str, Any] | None:
+    """The JSON event on `line`; None for a line that is not a JSON object."""
+    try:
+        event = json.loads(line)
+    except ValueError:
+        return None
+    return event if isinstance(event, dict) else None
+
+
 def _events(path: Path) -> list[dict[str, Any]]:
     """The JSON events in `path`; lines that are not JSON objects are skipped."""
-    events = []
     try:
-        for line in path.read_text(errors="replace").splitlines():
-            try:
-                event = json.loads(line)
-            except ValueError:
-                continue
-            if isinstance(event, dict):
-                events.append(event)
+        lines = path.read_text(errors="replace").splitlines()
     except OSError:
-        pass
-    return events
+        return []
+    return [event for line in lines if (event := _event(line)) is not None]
 
 
 def _text(event: dict[str, Any]) -> str:
@@ -302,6 +320,11 @@ class OutputFormat(Protocol):
         """
         ...
 
+    def event(self, line: str) -> dict[str, Any] | None:
+        """The event one line of output stands for, to pass on as it is written; None
+        for a line that is none."""
+        ...
+
 
 class StreamJson:
     """One JSON event per line, the last a `result` event (Qwen Code's stream-json)."""
@@ -332,6 +355,9 @@ class StreamJson:
             # A harness that prints plain text rather than events.
             Text().finish(output, out)
 
+    def event(self, line: str) -> dict[str, Any] | None:
+        return _event(line)  # a line that is not an event is skipped, as finish() skips it
+
 
 class Text:
     """Plain text: the output itself is the answer."""
@@ -359,6 +385,9 @@ class Text:
         text = text[max(blank.rfind("\n"), blank.rfind("\r")) + 1 :]
         out.answer = text or None
         out.ok = out.exit_code == 0 and bool(text)
+
+    def event(self, line: str) -> dict[str, Any] | None:
+        return {"type": "text", "text": line}  # every line, blank ones too: all of it is the answer
 
 
 FORMATS: dict[str, OutputFormat] = {"stream-json": StreamJson(), "text": Text()}
@@ -459,6 +488,46 @@ def result(job_id: str) -> AskResult:
     out.tmux_session = job.tmux_session if in_tmux else None
     out.detail = reader.progress(out.output_path)
     return out
+
+
+def _over(job: Job) -> bool:
+    """True once nothing of `job` runs: no run holds its lock, and its own program in
+    tmux, if it has one, has ended. Its exit code and all its output are written by then."""
+    if job.tmux_session and TmuxSession(name=job.tmux_session).running(job.tmux_pane):
+        return False
+    return not _held(job.id)
+
+
+def follow(job_id: str, on_event: Callable[[dict[str, Any]], None]) -> AskResult:
+    """Pass each event of `job_id`'s output to `on_event`, from the first, as it is
+    written, until the job is over; then return its result."""
+    job = load(job_id)
+    if job is None:
+        return result(job_id)  # which says it is unknown
+    reader = FORMATS[output_format(job.output)]
+    path = _dir(job_id) / "out.jsonl"
+    read, rest = 0, b""
+    while True:
+        # Asked before the read: a job over by then has all of its output in the file,
+        # while one still running may write more, even after its exit code.
+        over = _over(job)
+        try:
+            with path.open("rb") as output:
+                output.seek(read)
+                chunk = output.read()
+        except OSError:
+            chunk = b""  # not written yet, or gone: there is nothing to pass on
+        read += len(chunk)
+        # Split before decoding, so a character cut in two by a read is decoded whole.
+        *lines, rest = (rest + chunk).split(b"\n")
+        if over and rest:
+            lines.append(rest)  # the last line, with no newline after it
+        for line in lines:
+            if (event := reader.event(line.decode(errors="replace"))) is not None:
+                on_event(event)
+        if over:
+            return result(job_id)
+        time.sleep(FOLLOW_INTERVAL)
 
 
 def _ended(out: AskResult, reader: OutputFormat) -> AskResult:

@@ -8,7 +8,9 @@ from __future__ import annotations
 import os
 import shutil
 import time
+from collections.abc import Callable
 from datetime import timedelta
+from typing import Any
 
 import typer
 from typer.core import TyperGroup
@@ -26,10 +28,12 @@ from ..core.models import (
     JobList,
     JobPrune,
     LlmctlError,
+    StreamEvent,
+    StreamResult,
 )
 from ..core.schema import results
 from ..ui import console, views
-from ..ui.console import emit, json_option
+from ..ui.console import emit, emit_line, json_option, stream_option
 
 
 class HarnessGroup(TyperGroup):
@@ -145,6 +149,7 @@ def ask(
     extra: list[str] | None = None,
     host: str | None = None,
     port: int | None = None,
+    on_event: Callable[[dict[str, Any]], None] | None = None,
 ) -> AskResult:
     """Hand one task to a harness, with no terminal involved.
 
@@ -154,7 +159,9 @@ def ask(
     how much it may do unasked; the default lets it edit files but not run
     shell commands. `worktree` makes it work in a git worktree of that name.
     With `detach` it starts in tmux and returns at once with state "running";
-    read it later with `result()`.
+    read it later with `result()`. With `on_event`, each event of its output is
+    passed to it as it is written, and it returns once the task is over, even
+    with `detach`.
     """
     settings = env(host=host, port=port)
     job = jobs.build(
@@ -162,11 +169,23 @@ def ask(
     )
     if shutil.which(job.command[0]) is None:
         raise LlmctlError(f"command not found: {job.command[0]}", code=ErrorCode.COMMAND_NOT_FOUND)
-    return jobs.run(job, settings, detach=detach)
+    return jobs.run(job, settings, detach=detach, on_event=on_event)
 
 
-def result(job: str, *, wait: bool = False, timeout: float = 3600.0) -> AskResult:
-    """Where a task stands. With `wait`, block until it is no longer running."""
+def result(
+    job: str,
+    *,
+    wait: bool = False,
+    timeout: float = 3600.0,
+    on_event: Callable[[dict[str, Any]], None] | None = None,
+) -> AskResult:
+    """Where a task stands. With `wait`, block until it is no longer running.
+
+    With `on_event`, each event of its output, from the first, is passed to it as
+    it is written, and it returns once the task is over, with no timeout.
+    """
+    if on_event is not None:
+        return jobs.follow(job, on_event)
     began = time.monotonic()
     current = jobs.result(job)
     while wait and current.state == "running" and time.monotonic() - began < timeout:
@@ -267,6 +286,10 @@ def ask_command(
         None, "--worktree", help="Work in a git worktree of this name instead of in place."
     ),
     detach: bool = typer.Option(False, "--detach", "-d", help="Start it in tmux and return."),
+    stream: bool = stream_option(
+        "--stream",
+        help="Print each event as a JSON line as it comes, then the result; with -d too.",
+    ),
     port: int | None = typer.Option(None, "--port", "-p"),
     host: str | None = typer.Option(None, "--host"),
     as_json: bool = json_option(),
@@ -276,6 +299,7 @@ def ask_command(
     llmctl harness ask qwen "add tests for calc.py"
     llmctl harness ask qwen -r <job> "now fix the failing one"
     llmctl harness ask qwen -d "long task"     then: llmctl harness result <job>
+    llmctl harness ask qwen --stream "task"    one JSON line per event, the result last
     """
     outcome = ask(
         name,
@@ -286,10 +310,18 @@ def ask_command(
         detach=detach,
         host=host,
         port=port,
+        on_event=_print_event if stream else None,
     )
-    emit(outcome, as_json, views.show_ask)
+    if stream:
+        emit_line(StreamResult(result=outcome))
+    else:
+        emit(outcome, as_json, views.show_ask)
     if outcome.state in ("failed", "lost"):
         raise typer.Exit(1)
+
+
+def _print_event(event: dict[str, Any]) -> None:
+    emit_line(StreamEvent(event=event))
 
 
 @app.command("result", no_args_is_help=True)
@@ -297,11 +329,19 @@ def ask_command(
 def result_command(
     job: str = typer.Argument(..., help="Job id, as printed by `ask`."),
     wait: bool = typer.Option(False, "--wait", "-w", help="Block until it has finished."),
+    follow: bool = stream_option(
+        "--follow",
+        "-f",
+        help="Print each event as a JSON line, from the first, until it ends; then the result.",
+    ),
     as_json: bool = json_option(),
 ) -> None:
     """Show where a task stands, and its answer once it has one."""
-    outcome = result(job, wait=wait)
-    emit(outcome, as_json, views.show_ask)
+    outcome = result(job, wait=wait, on_event=_print_event if follow else None)
+    if follow:
+        emit_line(StreamResult(result=outcome))
+    else:
+        emit(outcome, as_json, views.show_ask)
     if outcome.state in ("failed", "lost"):
         raise typer.Exit(1)
 
