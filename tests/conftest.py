@@ -199,10 +199,12 @@ def machine_interface() -> dict:
     return json.loads(schema.run().model_dump_json())
 
 
-def _command_path() -> str:
-    """The running command's path below the root, e.g. "model list"."""
+def _command_path() -> str | None:
+    """The running command's path below the root, e.g. "model list"; None outside one."""
     names = []
-    context = get_current_context()
+    context = get_current_context(silent=True)
+    if context is None:  # a test that called a typer wrapper as a plain function
+        return None
     while context.parent is not None:
         names.append(context.info_name)
         context = context.parent
@@ -216,7 +218,8 @@ def json_output_matches_the_schema(monkeypatch, machine_interface):
     def checked_emit(result, as_json, render):
         if as_json:
             text = result.model_dump_json()  # as console.emit writes it, less the indent
-            if problem := schema_problem(machine_interface, _command_path(), text):
+            path = _command_path()
+            if path is not None and (problem := schema_problem(machine_interface, path, text)):
                 problems.append(problem)
         console.emit(result, as_json, render)
 
