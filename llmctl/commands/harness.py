@@ -275,9 +275,21 @@ def stop_command(
     emit(stop(name), as_json, views.show_harness_stop)
 
 
+# The options that make a command stream, each named once: its schema reads the name here.
+_STREAM = stream_option(
+    "--stream", help="Print each event as a JSON line as it comes, then the result; with -d too."
+)
+_FOLLOW = stream_option(
+    "--follow",
+    "-f",
+    help="Print each event as a JSON line, from the first, until it ends; then the result.",
+)
+_STREAM_LINES = (StreamEvent, StreamResult)
+
+
 @app.command("ask", no_args_is_help=True)
 @results(AskResult)
-@streams("--stream", StreamEvent, StreamResult)
+@streams(_STREAM, *_STREAM_LINES)
 def ask_command(
     name: str = typer.Argument(..., help="Harness name."),
     prompt: str = typer.Argument(..., help="The task, as one quoted argument."),
@@ -291,10 +303,7 @@ def ask_command(
         None, "--worktree", help="Work in a git worktree of this name instead of in place."
     ),
     detach: bool = typer.Option(False, "--detach", "-d", help="Start it in tmux and return."),
-    stream: bool = stream_option(
-        "--stream",
-        help="Print each event as a JSON line as it comes, then the result; with -d too.",
-    ),
+    stream: bool = _STREAM,
     port: int | None = typer.Option(None, "--port", "-p"),
     host: str | None = typer.Option(None, "--host"),
     as_json: bool = json_option(),
@@ -331,15 +340,11 @@ def _print_event(event: dict[str, Any]) -> None:
 
 @app.command("result", no_args_is_help=True)
 @results(AskResult)
-@streams("--follow", StreamEvent, StreamResult)
+@streams(_FOLLOW, *_STREAM_LINES)
 def result_command(
     job: str = typer.Argument(..., help="Job id, as printed by `ask`."),
     wait: bool = typer.Option(False, "--wait", "-w", help="Block until it has finished."),
-    follow: bool = stream_option(
-        "--follow",
-        "-f",
-        help="Print each event as a JSON line, from the first, until it ends; then the result.",
-    ),
+    follow: bool = _FOLLOW,
     as_json: bool = json_option(),
 ) -> None:
     """Show where a task stands, and its answer once it has one."""

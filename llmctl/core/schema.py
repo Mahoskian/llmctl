@@ -35,11 +35,16 @@ def results[F: Callable[..., Any]](*models: type[BaseModel]) -> Callable[[F], F]
     return declare
 
 
-def streams[F: Callable[..., Any]](option: str, *models: type[BaseModel]) -> Callable[[F], F]:
-    """Declare that `option` makes a command print one JSON document per line, of `models`."""
+def streams[F: Callable[..., Any]](option: Any, *models: type[BaseModel]) -> Callable[[F], F]:
+    """Declare that `option` makes a command print one JSON document per line, of `models`.
+
+    `option` is the typer option itself, the default of the command's parameter, so its
+    name is written once, where the option is made, and read from there.
+    """
+    name = next(decl for decl in option.param_decls if decl.startswith("--"))
 
     def declare(command: F) -> F:
-        setattr(command, _STREAMS, (option, models))
+        setattr(command, _STREAMS, (name, models))
         return command
 
     return declare

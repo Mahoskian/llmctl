@@ -21,8 +21,8 @@ from llmctl.commands import schema
 from llmctl.core import schema as core_schema
 from llmctl.core.errors import ErrorCode, ExitCode
 from llmctl.core.models import JobList, StopResult
-from llmctl.core.schema import results
-from llmctl.ui.console import json_option
+from llmctl.core.schema import results, streams
+from llmctl.ui.console import json_option, stream_option
 
 runner = CliRunner()
 
@@ -117,11 +117,35 @@ def test_the_commands_that_stream_say_with_which_option_and_what_each_line_is():
         "harness ask": "--stream",
         "harness result": "--follow",
     }
+    lines = {"StreamEvent", "StreamResult"}
     for stream in streams.values():
         choices = {json.dumps(choice) for choice in stream["line"]["anyOf"]}
-        assert choices == {'{"$ref": "#/$defs/StreamEvent"}', '{"$ref": "#/$defs/StreamResult"}'}
+        assert choices == {json.dumps({"$ref": f"#/$defs/{name}"}) for name in lines}
         jsonschema.Draft202012Validator.check_schema(stream["line"])
         assert stream["line"]["$schema"] == "https://json-schema.org/draft/2020-12/schema"
+    # Each is an option the command really has.
+    for path, command in core_schema.commands(typer.main.get_command(cli.app)):
+        if path in streams:
+            options = {opt for param in command.params for opt in param.opts}
+            assert streams[path]["option"] in options
+
+
+def test_a_streaming_option_is_named_once_where_it_is_made():
+    tail = stream_option("--tail", "-t", help="Stream it.")
+    app = typer.Typer()
+
+    @app.command("new")
+    @streams(tail, StopResult)
+    def new(follow: bool = tail) -> None:
+        pass
+
+    @app.command("old")
+    def old() -> None:
+        pass
+
+    root = typer.main.get_command(app)
+    assert core_schema.build(root).streams["new"].option == "--tail"
+    assert root.commands["new"].params[0].opts == ["--tail", "-t"]
 
 
 def test_a_command_added_later_is_picked_up_without_a_list_to_keep():
