@@ -419,10 +419,13 @@ def prune(older_than: timedelta) -> JobPrune:
         except LlmctlError:
             continue
         started = current.started_at
-        if started.tzinfo is None:
-            started = started.astimezone()  # written without a zone: take it as local time
-        if current.state == "running" or started >= before:
-            continue
+        try:
+            if started.tzinfo is None:
+                started = started.astimezone()  # written without a zone: take it as local time
+            if current.state == "running" or started >= before:
+                continue
+        except (ValueError, OverflowError):
+            continue  # a start time out of range (hand-written): kept rather than guessed
         if current.state == "lost" and not _stopped(job_id):
             continue
         try:

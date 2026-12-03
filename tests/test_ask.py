@@ -395,6 +395,17 @@ def test_prune_keeps_a_detached_task_its_tmux_server_does_not_say_has_stopped(
             _private_tmux(sock, "kill-server")
 
 
+def test_prune_keeps_a_task_whose_start_time_it_cannot_read_and_prunes_the_rest():
+    for job_id, when in (("yearone", "0001-01-01T00:00:00"), ("yearmax", "9999-12-31T23:59:59")):
+        job_file = _job_folder(job_id, exit_code=0) / "job.json"
+        written = json.loads(job_file.read_text())
+        written["started_at"] = when  # hand-written, no zone: out of range as local time
+        job_file.write_text(json.dumps(written))
+    _job_folder("olddone", days_ago=40, exit_code=0)
+    assert harness.job_prune().removed == ["olddone"]
+    assert sorted(p.name for p in jobs.jobs_dir().iterdir()) == ["yearmax", "yearone"]
+
+
 def test_prune_removes_old_finished_tasks_and_keeps_running_and_recent_ones(served):
     session = config.load().session  # the stand-in server's session, which is up
     _job_folder("olddone", days_ago=40, exit_code=0)
