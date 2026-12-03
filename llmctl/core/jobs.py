@@ -3,7 +3,7 @@
 Each task gets a directory under the state dir:
 
     job.json     what was asked, where, and with which command
-    out.jsonl    the harness's output, one JSON event per line as it happens
+    out.jsonl    the harness's output as it happens, read as its harness's `output` setting says
     err.log      its stderr
     exit         its exit code, written when it ends
     lock         held while a foreground task runs (a detached one has its tmux session)
@@ -66,6 +66,10 @@ class Job(BaseModel):
     tmux_session: str | None = None
     tmux_server: TmuxServer | None = None  # the one that holds the session
     boot: Boot | None = None  # where it started; a later boot there proves it over
+    # How its output is read, fixed when it starts so a later change to the harness's
+    # setting does not change how it reads. A job written before the setting existed
+    # was read as stream-json, so it still is.
+    output: str = "stream-json"
 
 
 def jobs_dir() -> Path:
@@ -173,6 +177,7 @@ def build(
         approval=approval,
         worktree=worktree,
         started_at=datetime.now(UTC),
+        output=output_format(harness.output),
     )
 
 
@@ -318,11 +323,35 @@ class StreamJson:
             out.ok = out.exit_code == 0 and not final.get("is_error")
         elif out.exit_code == 0 and not events:
             # A harness that prints plain text rather than events.
-            text = _tail(output, lines=10_000)
-            out.answer, out.ok = text or None, bool(text)
+            Text().finish(output, out)
 
 
-FORMATS: dict[str, OutputFormat] = {"stream-json": StreamJson()}
+class Text:
+    """Plain text: the output itself is the answer."""
+
+    def progress(self, output: Path) -> str:
+        try:
+            lines = [
+                line for line in output.read_text(errors="replace").splitlines() if line.strip()
+            ]
+        except OSError:
+            lines = []
+        return f"{len(lines)} lines so far" + (
+            f"; last: {lines[-1].strip()[:200]}" if lines else ""
+        )
+
+    def finish(self, output: Path, out: AskResult) -> None:
+        text = _tail(output, lines=10_000)
+        out.answer = text or None
+        out.ok = out.exit_code == 0 and bool(text)
+
+
+FORMATS: dict[str, OutputFormat] = {"stream-json": StreamJson(), "text": Text()}
+
+
+def output_format(name: str) -> str:
+    """The format a harness's `output` setting names; one not known is read as text."""
+    return name if name in FORMATS else "text"
 
 
 def _over(job: Job) -> bool:
@@ -401,7 +430,7 @@ def result(job_id: str) -> AskResult:
     except (OSError, ValueError):
         out.exit_code = None
 
-    reader = FORMATS["stream-json"]
+    reader = FORMATS[output_format(job.output)]
     if out.exit_code is None:
         session = TmuxSession(name=job.tmux_session) if job.tmux_session else None
         in_tmux = session is not None and session.exists()

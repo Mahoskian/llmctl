@@ -68,6 +68,10 @@ class Harness(BaseModel):
     worktree: list[str] = Field(default_factory=list)
     # Values `{approval}` may take: how much it may do without asking.
     approvals: list[str] = Field(default_factory=list)
+    # How its headless output is read: "stream-json" (one JSON event per line, as
+    # Qwen Code prints) or "text" (the whole output is the answer). Any other
+    # value is read as text, so a typo still yields an answer.
+    output: str = "stream-json"
 
 
 # Known harnesses, usable without any config. A [harnesses.<name>] table in the

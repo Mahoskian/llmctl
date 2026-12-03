@@ -656,3 +656,76 @@ def test_plain_text_harness_output_is_still_an_answer(served, tmp_path):
     (folder / "exit").write_text("0\n")
     result = harness.result("abc123")
     assert (result.state, result.answer) == ("done", "Just some text.\nSecond line.")
+
+
+def _add_harness(name: str, script: str, output: str | None) -> None:
+    """A harness that runs `script` with the prompt as its $0, its output read as `output`."""
+    setting = f"output = {json.dumps(output)}\n" if output is not None else ""
+    script = script.replace("{", "{{").replace("}", "}}")  # not placeholders
+    path = config.config_path()
+    path.write_text(
+        path.read_text()
+        + f"\n[harnesses.{name}]\ncommand = {json.dumps(['sh', '-c', script])}\nask = []\n"
+        + setting
+    )
+
+
+# A line a stream-json reading would take as the answer, to show it is not read that way.
+EVENT_LINE = json.dumps({"type": "result", "result": "the answer in an event"})
+
+
+def test_a_text_harness_answers_with_its_whole_output(served):
+    _add_harness("plain", f"echo said $0; echo '{EVENT_LINE}'", "text")
+    result = harness.ask("plain", "write it")
+    assert (result.state, result.ok, result.exit_code) == ("done", True, 0)
+    assert result.answer == f"said write it\n{EVENT_LINE}"
+    assert (result.turns, result.seconds, result.input_tokens) == (None, None, None)
+    assert jobs.load(result.job).output == "text"
+    assert harness.result(result.job) == result
+
+
+def test_an_unknown_output_format_is_read_as_text(served):
+    _add_harness("odd", f"echo said $0; echo '{EVENT_LINE}'", "yaml")
+    result = harness.ask("odd", "write it")
+    assert (result.state, result.answer) == ("done", f"said write it\n{EVENT_LINE}")
+    assert jobs.load(result.job).output == "text"  # what it was read as, fixed for this job
+    assert [jobs.output_format(n) for n in ("stream-json", "text", "yaml", "")] == [
+        "stream-json",
+        "text",
+        "text",
+        "text",
+    ]
+
+
+def test_without_the_setting_a_harness_is_read_as_stream_json(served):
+    _add_harness("events", f"echo '{EVENT_LINE}'", None)
+    result = harness.ask("events", "write it")
+    assert (result.state, result.answer) == ("done", "the answer in an event")
+    assert jobs.load(result.job).output == "stream-json"
+    assert config.load().harnesses["qwen"].output == "stream-json"
+
+
+def test_a_failed_text_harness_says_why(served):
+    _add_harness("plain", "echo partial; echo the model went away >&2; exit 4", "text")
+    result = harness.ask("plain", "write it")
+    assert (result.state, result.ok, result.exit_code) == ("failed", False, 4)
+    assert (result.answer, result.detail) == ("partial", "the model went away")
+
+    _add_harness("mute", "true", "text")
+    silent = harness.ask("mute", "write it")
+    assert (silent.state, silent.answer, silent.detail) == (
+        "failed",
+        None,
+        "exit code 0, no answer",
+    )
+
+
+def test_a_running_text_harness_reports_its_lines_so_far():
+    folder = _job_folder("plainrun")
+    job = jobs.load("plainrun").model_copy(update={"output": "text"})
+    (folder / "job.json").write_text(job.model_dump_json())
+    (folder / "out.jsonl").write_text(f"first\n\n{EVENT_LINE}\n")
+    with open(folder / "lock", "w") as lock:  # the run, still holding it
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        running = harness.result("plainrun")
+    assert (running.state, running.detail) == ("running", f"2 lines so far; last: {EVENT_LINE}")

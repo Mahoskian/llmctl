@@ -98,6 +98,10 @@ prints that result and exits 1, with no error document.
 config has no models: register them with `llmctl model scan --add` or
 `llmctl model add`. `XDG_CONFIG_HOME` and `XDG_STATE_HOME` are respected.
 
+`harness ask` reads a harness's output as stream-json events (what Qwen Code
+prints) unless its `[harnesses.<name>]` table sets `output = "text"`, which takes
+the whole output as the answer. Any other value is read as text.
+
 ## Development
 
 ```sh
