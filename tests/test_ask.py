@@ -209,6 +209,32 @@ def test_a_task_is_not_summarised_until_all_of_it_has_ended(served):
     assert not (folder / "summary.json").exists()
 
 
+def test_a_task_that_ends_while_it_is_read_is_not_summarised_from_half_its_output(monkeypatch):
+    # The exit code is written and tee is still copying the last line when the read starts.
+    folder = _job_folder("ending", exit_code=0)
+    (folder / "out.jsonl").write_text(json.dumps({"type": "assistant"}) + "\n")
+    lock = open(folder / "lock", "w")  # the run's wrapper and tee, still holding it
+    fcntl.flock(lock, fcntl.LOCK_EX)
+    read = jobs._events
+
+    def tee_finishes_during_the_read(path):
+        events = read(path)
+        with open(folder / "out.jsonl", "a") as out:
+            out.write(json.dumps({"type": "result", "result": "an answer"}) + "\n")
+        lock.close()  # tee has ended: the run is over
+        return events
+
+    monkeypatch.setattr(jobs, "_events", tee_finishes_during_the_read)
+    assert harness.result("ending").state == "failed"  # what the output said so far
+    assert not (folder / "summary.json").exists()
+    monkeypatch.setattr(jobs, "_events", read)
+    assert (harness.result("ending").state, harness.result("ending").answer) == (
+        "done",
+        "an answer",
+    )
+    assert (folder / "summary.json").exists()
+
+
 def test_an_unreadable_summary_is_rebuilt(served):
     first = harness.ask("agent", "one")
     summary = jobs.jobs_dir() / first.job / "summary.json"

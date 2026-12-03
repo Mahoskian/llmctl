@@ -296,6 +296,8 @@ def result(job_id: str) -> AskResult:
         started_at=job.started_at,
         output_path=folder / "out.jsonl",
     )
+    # Asked before the output is read: only then does it vouch for what is read.
+    over = _over(job)
     try:
         out.exit_code = int((folder / "exit").read_text().strip())
     except (OSError, ValueError):
@@ -340,7 +342,7 @@ def result(job_id: str) -> AskResult:
     out.state = "done" if out.ok else "failed"
     if not out.ok:
         out.detail = _tail(folder / "err.log") or f"exit code {out.exit_code}, no answer"
-    if _over(job):
+    if over:
         _keep_summary(job_id, out)
     return out
 
