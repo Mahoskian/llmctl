@@ -114,9 +114,10 @@ class Resources(BaseModel):
 
     ram_mib: int | None = None
     vram_mib: int | None = None
-    # Totals over every card.
+    # Totals over every card; each card is in `gpus`.
     gpu_used_mib: int | None = None
     gpu_total_mib: int | None = None
+    gpus: list[GpuCard] = Field(default_factory=list)
     # Other programs holding VRAM: every MiB here is one the model cannot use.
     others: list[GpuProcess] = Field(default_factory=list)
 

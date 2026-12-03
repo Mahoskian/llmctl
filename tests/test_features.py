@@ -259,6 +259,30 @@ def test_status_json_of_one_card_keeps_its_fields(fake, nvidia_smi):
     resources = json.loads(out.stdout)["resources"]
     assert (resources["gpu_used_mib"], resources["gpu_total_mib"]) == (4300, 16303)
     assert (resources["vram_mib"], resources["others"]) == (3900, [])
+    assert resources["gpus"] == [
+        {"index": 0, "name": "NVIDIA GeForce RTX 5070 Ti", "used_mib": 4300, "total_mib": 16303}
+    ]
+    # The plain view of one card is as it was: no line per card.
+    plain = runner.invoke(app, ["status"]).stdout
+    assert "vram:    3.8 GB of 15.9 GB\n" in plain
+    assert "gpu 0:" not in plain
+
+
+@needs_tmux
+def test_status_shows_each_card_when_there_are_several(fake, nvidia_smi):
+    start.run("good", timeout=20)
+    nvidia_smi(two_cards(Controller(config.load()).session.pid()))
+    out = runner.invoke(app, ["status", "--json"])
+    assert out.exit_code == 0
+    cards = json.loads(out.stdout)["resources"]["gpus"]
+    assert [(c["index"], c["name"], c["used_mib"], c["total_mib"]) for c in cards] == [
+        (0, "NVIDIA GeForce RTX 4090", 20512, 24564),
+        (1, "NVIDIA GeForce RTX 3090", 9310, 24576),
+    ]
+    plain = runner.invoke(app, ["status"]).stdout
+    assert "vram:    26.5 GB of 48.0 GB\n" in plain
+    assert "gpu 0:   NVIDIA GeForce RTX 4090, 20.0 GB of 24.0 GB in use\n" in plain
+    assert "gpu 1:   NVIDIA GeForce RTX 3090, 9.1 GB of 24.0 GB in use\n" in plain
 
 
 def test_gpu_info_survives_a_missing_nvidia_smi(monkeypatch):
