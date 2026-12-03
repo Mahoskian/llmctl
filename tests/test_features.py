@@ -759,3 +759,12 @@ def test_a_models_header_split_around_another_table_keeps_its_comments(tmp_path)
         core_config.remove_table(document, "models", "a")
         assert tomlkit.dumps(document) == f"[models]\n# Agents I use.\n{rest}"
         assert list(document["models"]) == ["b"]
+
+    # The removed model's sub-table sits in a later part of the split [models].
+    for entry in ('[models.a]\nfile = "a.gguf"', 'a.file = "a.gguf"'):
+        document = tomlkit.parse(
+            f"[models]\n{entry}\n# Agents I use.\n{rest}\n[models.a.notes]\nsource = 1\n"
+        )
+        core_config.remove_table(document, "models", "a")
+        assert tomlkit.dumps(document) == f"[models]\n# Agents I use.\n{rest}\n"
+        assert list(document["models"]) == ["b"]

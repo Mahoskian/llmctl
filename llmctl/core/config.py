@@ -289,7 +289,8 @@ def _delete(document: tomlkit.TOMLDocument, table: str, name: str) -> None:
     """Delete <table>.<name>, keeping a [<table>] header the file writes out.
 
     Deleting through tomlkit's view of a <table> split around other tables drops a part
-    it leaves empty, and with it the header and the comments that part holds.
+    it leaves empty, and with it the header and the comments that part holds. So the
+    entry goes from each part that holds a piece of it (a sub-table can sit in another).
     """
     parts = [
         item
@@ -300,9 +301,9 @@ def _delete(document: tomlkit.TOMLDocument, table: str, name: str) -> None:
         and isinstance(item, Table)
         and name in item
     ]
-    if len(parts) == 1 and not parts[0].is_super_table():
-        del parts[0][name]
-    else:
+    for part in parts:
+        del part[name]
+    if not parts:
         del document[table][name]
 
 
