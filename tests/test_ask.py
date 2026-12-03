@@ -217,6 +217,16 @@ def test_ask_names_only_running_tasks_known_to_be_on_its_server(served, fake):
         assert f"warning: {warning}" in out.stdout  # one line, whatever the terminal width
 
 
+def test_ask_is_not_stopped_by_a_running_task_it_cannot_read(served, fake):
+    url = f"http://127.0.0.1:{fake}/v1"
+    folder = _job_folder("weird0", url=url)
+    odd = {"type": "assistant", "message": "not an object"}  # its reader raises on this
+    (folder / "out.jsonl").write_text(json.dumps(odd) + "\n")
+    with _hold(folder):
+        outcome = harness.ask("agent", "go")
+    assert outcome.state == "done" and outcome.warnings == []
+
+
 def test_foreground_task_in_flight_is_running_not_lost(tmp_path, capsys):
     # A foreground task has no tmux session; while it runs it must not look killed.
     go = tmp_path / "go"

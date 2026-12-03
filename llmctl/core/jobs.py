@@ -497,8 +497,8 @@ def busy_warnings(url: str) -> list[str]:
             continue  # another server's, or from before jobs recorded theirs
         try:
             current = result(job_id)
-        except LlmctlError:
-            continue
+        except Exception:
+            continue  # a warning must never stop the ask, whatever another job's files hold
         if current.state == "running":
             others.append(f"{job_id} ({job.harness})")
     if not others:
