@@ -6,7 +6,7 @@ import shutil
 import subprocess
 from pathlib import Path
 
-from .models import GpuInfo, GpuProcess
+from .models import GpuCard, GpuInfo, GpuProcess
 
 
 def _query(*args: str) -> list[list[str]] | None:
@@ -17,6 +17,7 @@ def _query(*args: str) -> list[list[str]] | None:
             ["nvidia-smi", *args, "--format=csv,noheader,nounits"],
             capture_output=True,
             text=True,
+            errors="replace",  # an odd byte in a process name is no reason to fail
             timeout=5,
         )
     except (OSError, subprocess.TimeoutExpired):
@@ -34,20 +35,30 @@ def _int(text: str) -> int | None:
 
 
 def info() -> GpuInfo | None:
-    """The first GPU's memory and who holds it, or None without an NVIDIA GPU."""
-    rows = _query("--query-gpu=name,memory.used,memory.total")
-    if not rows or len(rows[0]) < 3:
+    """Every NVIDIA card's memory and who holds it, or None without one.
+
+    None too when nvidia-smi fails or cannot read a card's memory: a total that left a
+    card out would look like the whole machine.
+    """
+    cards = []
+    # nvidia-smi lists the cards in the order of their index.
+    for index, row in enumerate(_query("--query-gpu=name,memory.used,memory.total") or []):
+        if len(row) < 3 or _int(row[1]) is None or _int(row[2]) is None:
+            return None
+        cards.append(GpuCard(index=index, name=row[0], used_mib=int(row[1]), total_mib=int(row[2])))
+    if not cards:
         return None
-    name, used, total = rows[0][:3]
-    if _int(used) is None or _int(total) is None:
-        return None
-    processes = []
+    # A process on several cards has a row on each: one entry for it, with their sum.
+    processes: dict[int, GpuProcess] = {}
     for row in _query("--query-compute-apps=pid,name,used_memory") or []:
-        if len(row) >= 3 and _int(row[0]) is not None:
-            processes.append(
-                GpuProcess(pid=int(row[0]), name=Path(row[1]).name, vram_mib=_int(row[2]) or 0)
-            )
-    return GpuInfo(name=name, used_mib=int(used), total_mib=int(total), processes=processes)
+        if len(row) < 3 or (pid := _int(row[0])) is None:
+            continue
+        vram = _int(row[2]) or 0
+        if pid in processes:
+            processes[pid].vram_mib += vram
+        else:
+            processes[pid] = GpuProcess(pid=pid, name=Path(row[1]).name, vram_mib=vram)
+    return GpuInfo(cards=cards, processes=list(processes.values()))
 
 
 def rss_mib(pid: int) -> int | None:

@@ -81,14 +81,32 @@ class ServePlan(BaseModel):
 class GpuProcess(BaseModel):
     pid: int
     name: str
+    # Over every card the process is on.
     vram_mib: int
 
 
-class GpuInfo(BaseModel):
+class GpuCard(BaseModel):
+    """One NVIDIA card's memory, as nvidia-smi numbers it."""
+
+    index: int
     name: str
     used_mib: int
     total_mib: int
+
+
+class GpuInfo(BaseModel):
+    """Every NVIDIA card, and the programs holding memory on them."""
+
+    cards: list[GpuCard]
     processes: list[GpuProcess] = Field(default_factory=list)
+
+    @property
+    def used_mib(self) -> int:
+        return sum(card.used_mib for card in self.cards)
+
+    @property
+    def total_mib(self) -> int:
+        return sum(card.total_mib for card in self.cards)
 
 
 class Resources(BaseModel):
@@ -96,6 +114,7 @@ class Resources(BaseModel):
 
     ram_mib: int | None = None
     vram_mib: int | None = None
+    # Totals over every card.
     gpu_used_mib: int | None = None
     gpu_total_mib: int | None = None
     # Other programs holding VRAM: every MiB here is one the model cannot use.

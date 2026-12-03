@@ -3,15 +3,18 @@
 from __future__ import annotations
 
 import json
+import os
 import shutil
+import sys
 
 import pytest
 from typer.testing import CliRunner
 
 from llmctl.cli import app
 from llmctl.commands import bench, harness, model, start, status
-from llmctl.core import gpu, toolcheck
+from llmctl.core import config, gpu, toolcheck
 from llmctl.core import library as core_library
+from llmctl.core.controller import Controller
 from llmctl.core.models import BenchResult, HarnessEnv, LlmctlError
 
 needs_tmux = pytest.mark.skipif(shutil.which("tmux") is None, reason="tmux is not installed")
@@ -170,6 +173,94 @@ def test_status_reports_memory_of_the_server(fake):
     assert resources.ram_mib and resources.ram_mib > 0
 
 
+FAKE_NVIDIA_SMI = '''#!{python}
+"""Pretends to be nvidia-smi: prints what the test recorded for each query."""
+import sys
+
+replies = {replies!r}
+for arg in sys.argv[1:]:
+    sys.stdout.write(replies.get(arg, ""))
+sys.exit({code})
+'''
+
+GPUS = "--query-gpu=name,memory.used,memory.total"
+APPS = "--query-compute-apps=pid,name,used_memory"
+
+
+def two_cards(server_pid: int) -> dict[str, str]:
+    """What nvidia-smi prints on a two-card machine where the server spans both cards."""
+    server = f"{server_pid}, /opt/llama.cpp/build/bin/llama-server"
+    return {
+        GPUS: "NVIDIA GeForce RTX 4090, 20512, 24564\nNVIDIA GeForce RTX 3090, 9310, 24576\n",
+        APPS: f"{server}, 18944\n{server}, 8200\n777, /usr/lib/xorg/Xorg, 412\n",
+    }
+
+
+@pytest.fixture
+def nvidia_smi(tmp_path, monkeypatch):
+    """Puts a stand-in nvidia-smi first on PATH; call it with the replies to give."""
+    folder = tmp_path / "nvidia-bin"
+    folder.mkdir()
+    monkeypatch.setenv("PATH", f"{folder}{os.pathsep}{os.environ['PATH']}")
+
+    def install(replies: dict[str, str], code: int = 0) -> None:
+        script = folder / "nvidia-smi"
+        script.write_text(FAKE_NVIDIA_SMI.format(python=sys.executable, replies=replies, code=code))
+        script.chmod(0o755)
+
+    return install
+
+
+def test_gpu_info_reads_every_card(nvidia_smi):
+    nvidia_smi(two_cards(4242))
+    card = gpu.info()
+    assert [(c.index, c.name, c.used_mib, c.total_mib) for c in card.cards] == [
+        (0, "NVIDIA GeForce RTX 4090", 20512, 24564),
+        (1, "NVIDIA GeForce RTX 3090", 9310, 24576),
+    ]
+    assert (card.used_mib, card.total_mib) == (20512 + 9310, 24564 + 24576)
+    # The server has a row on each card: one entry, with the memory of both.
+    assert [(p.pid, p.name, p.vram_mib) for p in card.processes] == [
+        (4242, "llama-server", 18944 + 8200),
+        (777, "Xorg", 412),
+    ]
+
+
+def test_gpu_info_leaves_out_a_total_it_cannot_read_whole(nvidia_smi):
+    replies = two_cards(4242)
+    replies[GPUS] = "NVIDIA GeForce RTX 4090, 20512, 24564\nNVIDIA GeForce RTX 3090, [N/A], [N/A]\n"
+    nvidia_smi(replies)
+    assert gpu.info() is None
+
+
+@needs_tmux
+def test_status_totals_the_memory_of_every_card(fake, nvidia_smi):
+    start.run("good", timeout=20)
+    pid = Controller(config.load()).session.pid()
+    nvidia_smi(two_cards(pid))
+    resources = status.run().resources
+    assert (resources.gpu_used_mib, resources.gpu_total_mib) == (20512 + 9310, 24564 + 24576)
+    assert resources.vram_mib == 18944 + 8200
+    assert [(p.name, p.vram_mib) for p in resources.others] == [("Xorg", 412)]
+
+
+@needs_tmux
+def test_status_json_of_one_card_keeps_its_fields(fake, nvidia_smi):
+    start.run("good", timeout=20)
+    pid = Controller(config.load()).session.pid()
+    nvidia_smi(
+        {
+            GPUS: "NVIDIA GeForce RTX 5070 Ti, 4300, 16303\n",
+            APPS: f"{pid}, /opt/llama.cpp/build/bin/llama-server, 3900\n",
+        }
+    )
+    out = runner.invoke(app, ["status", "--json"])
+    assert out.exit_code == 0
+    resources = json.loads(out.stdout)["resources"]
+    assert (resources["gpu_used_mib"], resources["gpu_total_mib"]) == (4300, 16303)
+    assert (resources["vram_mib"], resources["others"]) == (3900, [])
+
+
 def test_gpu_info_survives_a_missing_nvidia_smi(monkeypatch):
     monkeypatch.setattr("shutil.which", lambda _name: None)
     assert gpu.info() is None
@@ -195,12 +286,10 @@ def test_gpu_info_parses_nvidia_smi(monkeypatch):
 
 @needs_tmux
 def test_start_warns_when_something_else_holds_vram(fake, monkeypatch):
-    from llmctl.core.models import GpuInfo, GpuProcess
+    from llmctl.core.models import GpuCard, GpuInfo, GpuProcess
 
     card = GpuInfo(
-        name="gpu",
-        used_mib=3000,
-        total_mib=16000,
+        cards=[GpuCard(index=0, name="gpu", used_mib=3000, total_mib=16000)],
         processes=[GpuProcess(pid=1, name="Terraria.bin.x86_64", vram_mib=2333)],
     )
     monkeypatch.setattr(gpu, "info", lambda: card)
