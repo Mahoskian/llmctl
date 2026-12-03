@@ -213,14 +213,16 @@ def _command_path() -> str | None:
 
 @pytest.fixture(autouse=True)
 def json_output_matches_the_schema(monkeypatch, machine_interface):
+    """Yields the (command path, result model name) of each result it checked."""
     problems: list[str] = []
+    checked: list[tuple[str, str]] = []
 
     def checked_emit(result, as_json, render):
-        if as_json:
+        if as_json and (path := _command_path()) is not None:
             text = result.model_dump_json()  # as console.emit writes it, less the indent
-            path = _command_path()
-            if path is not None and (problem := schema_problem(machine_interface, path, text)):
+            if problem := schema_problem(machine_interface, path, text):
                 problems.append(problem)
+            checked.append((path, type(result).__name__))
         console.emit(result, as_json, render)
 
     def checked_fail(error, as_json=False):
@@ -236,7 +238,7 @@ def json_output_matches_the_schema(monkeypatch, machine_interface):
         if getattr(module, "emit", None) is console.emit:
             monkeypatch.setattr(module, "emit", checked_emit)
     monkeypatch.setattr(cli, "fail", checked_fail)
-    yield
+    yield checked
     assert problems == []
 
 

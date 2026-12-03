@@ -7,9 +7,11 @@ That each real --json result matches the schema is checked for every test by the
 from __future__ import annotations
 
 import json
+import shutil
 from importlib.metadata import version
 
 import jsonschema
+import pytest
 import typer
 from conftest import schema_problem
 from typer.testing import CliRunner
@@ -119,3 +121,63 @@ def test_a_command_added_later_is_picked_up_without_a_list_to_keep():
     assert list(commands) == ["new", "jobs", "jobs prune"]
     assert (commands["new"]["title"], commands["jobs"]["title"]) == ("StopResult", "JobList")
     assert commands["jobs prune"] is None
+
+
+@pytest.mark.skipif(shutil.which("tmux") is None, reason="tmux is not installed")
+def test_every_declared_result_is_checked_against_real_output(
+    fake, tmp_path, monkeypatch, json_output_matches_the_schema
+):
+    # Run every command that has a schema entry once with --json, so a wrong @results on
+    # any of them fails here, not only on the commands other tests happen to run with it.
+    # attach, the one command that only hands the terminal over, has a null entry. The
+    # options that hand it over instead of printing (logs -f, start --foreground,
+    # harness run --no-tmux) are not run.
+    project = tmp_path / "project"
+    project.mkdir()
+    monkeypatch.chdir(project)
+    models = tmp_path / "models"
+    models.mkdir()
+    (models / "extra.gguf").write_text("not a real model")
+
+    def run(*argv: str) -> dict:
+        # harness run and add pass on what follows the name, so their --json is given first.
+        out = runner.invoke(cli.app, list(argv) if "--json" in argv else [*argv, "--json"])
+        assert out.exit_code == 0, (argv, out.output)
+        return json.loads(out.stdout)
+
+    run("start", "good", "--dry-run")
+    run("start", "good", "--timeout", "20")
+    run("status")
+    run("logs")
+    run("restart", "--timeout", "20")
+    run("bench", "run", "good")
+    run("bench", "history")
+    run("bench", "tools")
+    run("harness", "env")
+    run("harness", "list")
+    run("harness", "run", "-d", "--json", "sleep", "60")
+    run("harness", "stop", "sleep")
+    run("harness", "ask", "agent", "do it")
+    job = run("harness", "ask", "agent", "SLOW task", "-d")["job"]
+    run("harness", "result", job)
+    run("harness", "cancel", job)
+    run("harness", "jobs")
+    run("harness", "jobs", "prune")
+    run("harness", "add", "--json", "mine", "sh")
+    run("harness", "remove", "mine")
+    run("harness", "prune")
+    run("model", "scan", str(models))
+    run("model", "add", str(models / "extra.gguf"), "--name", "extra")
+    run("model", "list")
+    run("model", "remove", "extra")
+    run("model", "prune")
+    run("schema")
+    run("stop")
+
+    root = typer.main.get_command(cli.app)
+    declared = {
+        (path, model.__name__)
+        for path, command in core_schema.commands(root)
+        for model in core_schema.declared(command) or ()
+    }
+    assert set(json_output_matches_the_schema) == declared
