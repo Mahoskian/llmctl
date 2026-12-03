@@ -741,6 +741,27 @@ def test_a_text_answer_is_the_output_as_printed_however_long(served):
     assert result.answer == f"    def f():\r\n\f        return 1\n{numbers}"
 
 
+def test_a_text_answer_loses_blank_ends_and_survives_bad_bytes(served):
+    cases = {
+        "cr": ("printf '\\r\\r  x\\n'", "  x"),  # blank lines ended by a bare CR go too
+        "spaces": ("printf 'x  \\n  y   \\n\\n'", "x  \n  y"),  # and blank space at the end
+        "bytes": ("printf '\\377\\376 ok\\n'", "�� ok"),  # not UTF-8: replaced
+    }
+    for name, (script, answer) in cases.items():
+        _add_harness(name, script, "text")
+        result = harness.ask(name, "p")
+        assert (name, result.state, result.answer) == (name, "done", answer)
+
+
+def test_a_text_job_whose_output_is_gone_has_no_answer():
+    folder = _job_folder("gone", exit_code=0)
+    job = jobs.load("gone").model_copy(update={"output": "text"})
+    (folder / "job.json").write_text(job.model_dump_json())
+    (folder / "out.jsonl").unlink()
+    result = harness.result("gone")
+    assert (result.state, result.ok, result.answer) == ("failed", False, None)
+
+
 def test_a_job_of_a_format_not_known_here_is_read_as_text():
     # A job.json written by a newer llmctl, naming a format added later.
     folder = _job_folder("newer", exit_code=0)
