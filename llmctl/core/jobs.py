@@ -39,6 +39,9 @@ WRAPPER = '{ "$@" 2>"$LLMCTL_ERR"; echo $? >"$LLMCTL_EXIT"; } | tee "$LLMCTL_OUT
 
 LOCK = "lock"
 SUMMARY = "summary.json"
+# Raise it whenever result() reads a job differently: summaries kept under an
+# older number are then ignored and rebuilt from the job's output.
+SUMMARY_VERSION = 1
 
 
 class Job(BaseModel):
@@ -259,21 +262,28 @@ def _over(job: Job) -> bool:
     return not _held(job.id)
 
 
+class _Summary(BaseModel):
+    version: int
+    result: AskResult
+
+
 def _summary(job_id: str) -> AskResult | None:
     """The result kept when the job was first read as finished, if there is one."""
     try:
-        cached = AskResult.model_validate_json((_dir(job_id) / SUMMARY).read_text())
+        kept = _Summary.model_validate_json((_dir(job_id) / SUMMARY).read_text())
     except (OSError, ValueError):
         return None  # none yet, or unreadable: read the output again and rewrite it
-    cached.output_path = _dir(job_id) / "out.jsonl"  # still right if the state dir moved
-    return cached
+    if kept.version != SUMMARY_VERSION:
+        return None  # read the old way: read the output again and rewrite it
+    kept.result.output_path = _dir(job_id) / "out.jsonl"  # still right if the state dir moved
+    return kept.result
 
 
 def _keep_summary(job_id: str, out: AskResult) -> None:
     """Write `out` as the job's summary; a reader never sees half of one."""
     partial = _dir(job_id) / f".{SUMMARY}.{secrets.token_hex(4)}"
     try:
-        partial.write_text(out.model_dump_json(indent=2))
+        partial.write_text(_Summary(version=SUMMARY_VERSION, result=out).model_dump_json(indent=2))
         os.replace(partial, _dir(job_id) / SUMMARY)
     except OSError:
         # Not kept (read-only, disk full): the next read parses the output again.

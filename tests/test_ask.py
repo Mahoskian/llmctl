@@ -315,7 +315,19 @@ def test_an_unreadable_summary_is_rebuilt(served):
     summary = jobs.jobs_dir() / first.job / "summary.json"
     summary.write_text("{not json")
     assert harness.result(first.job) == first
-    assert AskResult.model_validate_json(summary.read_text()) == first
+    kept = json.loads(summary.read_text())
+    assert kept["version"] == jobs.SUMMARY_VERSION
+    assert AskResult.model_validate(kept["result"]) == first
+
+
+def test_a_summary_kept_by_an_older_reading_is_rebuilt(served):
+    first = harness.ask("agent", "one")
+    summary = jobs.jobs_dir() / first.job / "summary.json"
+    stale = first.model_copy(update={"answer": "read the old way"})
+    old = {"version": jobs.SUMMARY_VERSION - 1, "result": stale.model_dump(mode="json")}
+    summary.write_text(json.dumps(old))
+    assert harness.result(first.job) == first
+    assert json.loads(summary.read_text())["version"] == jobs.SUMMARY_VERSION
 
 
 def test_prune_removes_old_finished_tasks_and_keeps_running_and_recent_ones(served):
