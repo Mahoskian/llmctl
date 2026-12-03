@@ -13,6 +13,7 @@ import typer
 
 from ..core import config, harnesses, jobs, server
 from ..core.controller import Controller
+from ..core.errors import ErrorCode
 from ..core.models import (
     AskResult,
     HarnessChange,
@@ -36,7 +37,11 @@ def env(*, host: str | None = None, port: int | None = None) -> HarnessEnv:
     """The variables an OpenAI-compatible tool needs to talk to the server."""
     status = Controller(config.load()).status(host=host, port=port)
     if status.state == "stopped":
-        raise LlmctlError(f"no server is running at {status.url}; start one with 'llmctl start'")
+        raise LlmctlError(
+            f"no server is running at {status.url}",
+            code=ErrorCode.NOT_RUNNING,
+            hint="start one with 'llmctl start'",
+        )
     model = server.model_id(status.url) or status.model or "local"
     base = f"{status.url}/v1"
     return HarnessEnv(
@@ -81,12 +86,14 @@ def run(
     harness replaces this process and nothing is returned.
     """
     if not argv:
-        raise LlmctlError("nothing to run: give a harness name or a command")
+        raise LlmctlError(
+            "nothing to run: give a harness name or a command", code=ErrorCode.INVALID_ARGUMENT
+        )
     settings = env(host=host, port=port)
     name, command = harnesses.resolve(argv, settings)
     if not tmux:
         if shutil.which(command[0]) is None:
-            raise LlmctlError(f"command not found: {command[0]}")
+            raise LlmctlError(f"command not found: {command[0]}", code=ErrorCode.COMMAND_NOT_FOUND)
         os.environ.update(settings.variables)
         os.execvp(command[0], command)
         return None
@@ -128,7 +135,7 @@ def ask(
         name, prompt, settings, resume=resume, approval=approval, worktree=worktree, extra=extra
     )
     if shutil.which(job.command[0]) is None:
-        raise LlmctlError(f"command not found: {job.command[0]}")
+        raise LlmctlError(f"command not found: {job.command[0]}", code=ErrorCode.COMMAND_NOT_FOUND)
     return jobs.run(job, settings, detach=detach)
 
 
