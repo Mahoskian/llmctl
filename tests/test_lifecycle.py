@@ -139,6 +139,27 @@ def test_interrupt_leaves_a_pane_alone_once_its_program_exited(fake, tmp_path):
             os.kill(int(child.read_text()), signal.SIGKILL)
 
 
+def test_interrupt_signals_the_server_pane_when_another_is_split_in_before_it(fake, tmp_path):
+    ready, interrupted = tmp_path / "ready", tmp_path / "interrupted"
+    program = (
+        "import pathlib, time\n"
+        f"pathlib.Path({str(ready)!r}).touch()\n"
+        "try:\n"
+        "    time.sleep(30)\n"
+        "except KeyboardInterrupt:\n"
+        f"    pathlib.Path({str(interrupted)!r}).touch()\n"
+    )
+    session = TmuxSession(name=f"{config.load().session}-split")
+    session.create([sys.executable, "-c", program])
+    assert _until(ready.exists)
+    # -b puts the new pane first in the window, ahead of the server's.
+    split = ["tmux", "split-window", "-b", "-d", "-t", f"={session.name}:{WINDOW}", "sleep 30"]
+    subprocess.run(split, check=True)
+
+    assert session.interrupt()
+    assert _until(interrupted.exists)
+
+
 def test_start_refuses_when_already_running(fake):
     start.run("good", timeout=20)
     with pytest.raises(LlmctlError, match="already running"):

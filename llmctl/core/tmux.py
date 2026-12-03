@@ -199,12 +199,19 @@ class TmuxSession(BaseModel):
         if not self.available():
             return False
         listed = self._run(
-            "list-panes", "-t", f"={self.name}:{WINDOW}", "-F", "#{pane_pid} #{pane_dead}"
+            "list-panes",
+            "-t",
+            f"={self.name}:{WINDOW}",
+            "-F",
+            "#{pane_id} #{pane_pid} #{pane_dead}",
         )
         try:
-            pid, dead = listed.stdout.splitlines()[0].split()
+            panes = [line.split() for line in listed.stdout.splitlines()]
+            # The window's first pane by age, not by position: tmux numbers panes in
+            # the order they were made, and one split in before it would come first.
+            _, pid, dead = min(panes, key=lambda pane: int(pane[0].removeprefix("%")))
             group = int(pid)
-        except (IndexError, ValueError):
+        except (IndexError, ValueError):  # no panes, or a line not as asked for
             return False
         if dead != "0":  # kept under remain-on-exit: its pid may be another process's now
             return False
