@@ -574,6 +574,10 @@ def test_config_edits_work_on_inline_tables_and_dotted_keys(gguf_dir, tmp_path):
     harness.add("theirs", ["sh"])
     assert [m.name for m in model.list_().models] == ["first", "cool"]
     assert {"mine", "theirs"} <= {h.name for h in harness.list_().harnesses}
+    lines = cfg.read_text().splitlines()
+    first = f'first = {{ file = "{tmp_path / "a.gguf"}" }}'
+    assert lines[1].startswith(f"models = {{ {first}, cool = {{")
+    assert lines[3:5] == ["[harnesses]", 'mine.command = ["sh"]  # dotted']
 
     model.remove("first")
     harness.remove("mine")
@@ -694,6 +698,15 @@ def test_a_table_added_after_blank_lines_gets_one_blank_line_before_it(gguf_dir,
     cfg.write_text(original + "\n\n\n")
     model.add(file, name="cool")
     assert cfg.read_text().startswith(original + "\n[models.cool]\n")
+
+
+def test_a_config_edit_that_would_not_load_leaves_the_file_alone(tmp_path):
+    cfg = tmp_path / "config" / "llmctl" / "config.toml"
+    before = cfg.read_text()
+    with pytest.raises(LlmctlError, match="bad config file") as caught:
+        core_config.edit(lambda document: document.update({"port": "not a number"}))
+    assert caught.value.code == "bad_config"
+    assert cfg.read_text() == before
 
 
 def test_a_document_still_finds_its_tables_after_a_comment_moves_up():
