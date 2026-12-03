@@ -77,6 +77,10 @@ result = start.run("qwen", ctx=32768)  # StartResult
 status.run().state  # "running"
 ```
 
+Under `--json` a failure prints `{"error": {"code": ..., "message": ..., "hint": ...}}`
+on stdout in place of the result, and the one-line error on stderr as usual. The
+code is stable, and the exit code is that of its class (see `llmctl/core/errors.py`).
+
 ## Configuration
 
 | What | Where |
