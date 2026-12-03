@@ -567,8 +567,8 @@ def test_a_failed_detached_task_is_over_once_its_program_ends_though_its_session
             _private_tmux(sock, "set-option", "-g", "remain-on-exit", "on")
         monkeypatch.setenv("TMUX", f"{sock},1,0")  # llmctl run in a client of that server
         started = harness.ask("fails", "go", detach=True)
-        if kept_by == "window":
-            _private_tmux(sock, "new-window", "-d", "-t", f"={started.tmux_session}:")
+        if kept_by == "window":  # not -d: the new window becomes current, as prefix-c does
+            _private_tmux(sock, "new-window", "-t", f"={started.tmux_session}:")
         elif kept_by == "pane":
             _private_tmux(sock, "split-window", "-d", "-t", f"={started.tmux_session}:{WINDOW}")
         assert harness.result(started.job).state == "running"
