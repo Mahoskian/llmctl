@@ -279,6 +279,16 @@ def test_gpu_info_reads_a_process_name_that_is_not_utf8(nvidia_smi):
     assert [(p.pid, p.name) for p in gpu.info().processes] == [(4242, "\ufffdweird")]
 
 
+def test_gpu_info_reads_cards_that_no_process_uses(nvidia_smi):
+    # An idle GPU: the process query succeeds with nothing to list, unlike when it fails.
+    replies = two_cards(4242)
+    replies[APPS] = ""
+    nvidia_smi(replies)
+    card = gpu.info()
+    assert [c.name for c in card.cards] == ["NVIDIA GeForce RTX 4090", "NVIDIA GeForce RTX 3090"]
+    assert card.processes == []
+
+
 @needs_tmux
 def test_status_totals_the_memory_of_every_card(fake, nvidia_smi):
     start.run("good", timeout=20)
