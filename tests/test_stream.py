@@ -22,7 +22,9 @@ from typer.testing import CliRunner
 from llmctl import cli
 from llmctl.commands import harness, start
 from llmctl.core import config, jobs
+from llmctl.core.errors import ErrorCode
 from llmctl.core.models import LlmctlError
+from llmctl.ui import console
 
 pytestmark = pytest.mark.skipif(shutil.which("tmux") is None, reason="tmux is not installed")
 runner = CliRunner()
@@ -306,6 +308,17 @@ def test_following_an_unknown_job_says_so():
         jobs.follow("nope", lambda event: None)
 
 
+def test_the_result_line_carries_the_warnings_ask_gives(served):
+    first = harness.ask("agent", "SLOW task", detach=True)
+    try:
+        out = runner.invoke(cli.app, ["harness", "ask", "agent", "do it", "--stream"])
+    finally:
+        harness.cancel(first.job)
+    assert out.exit_code == 0, out.output
+    [warning] = json.loads(out.stdout.splitlines()[-1])["result"]["warnings"]
+    assert warning.startswith(f"job {first.job} (agent) is still running on this server")
+
+
 # Ticks until the file named by its prompt exists, with a child of its own that waits too.
 TICKER = (
     'sh -c \'while [ ! -e "$0" ]; do sleep 0.1; done\' "$0" & '
@@ -398,3 +411,32 @@ def test_an_event_with_a_lone_surrogate_is_streamed_with_it_replaced(served):
     again = runner.invoke(cli.app, ["harness", "result", streamed[0]["job"], "--follow"])
     assert again.exit_code == 0, again.output
     assert [json.loads(line) for line in again.stdout.splitlines()] == streamed
+
+
+def test_a_follower_reads_once_more_what_was_written_as_the_job_ended(monkeypatch):
+    # Output written after a read but before the job is found over is still passed on.
+    folder = _running_job("ending", "stream-json")
+
+    def over_with_its_last_line_just_written(job) -> bool:
+        _write(folder, b'{"type": "last"}\n')
+        (folder / "exit").write_text("0\n")
+        return True
+
+    monkeypatch.setattr(jobs, "_over", over_with_its_last_line_just_written)
+    events = []
+    jobs.follow("ending", events.append)
+    assert events == [{"type": "last"}]
+
+
+def test_a_failure_before_the_options_are_parsed_does_not_use_an_earlier_runs_stream(
+    monkeypatch, capsys
+):
+    def fails_before_parsing():
+        raise LlmctlError("too early", code=ErrorCode.INVALID_ARGUMENT)
+
+    monkeypatch.setattr(console, "stream_requested", True)  # as an earlier --stream run left it
+    monkeypatch.setattr(cli, "app", fails_before_parsing)
+    monkeypatch.setattr("sys.argv", ["llmctl"])
+    with pytest.raises(SystemExit):
+        cli.main()
+    assert capsys.readouterr().out == ""
