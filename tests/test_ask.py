@@ -382,6 +382,13 @@ def test_prune_removes_old_finished_tasks_and_keeps_running_and_recent_ones(serv
     assert harness.job_prune(days=100_000).removed == []  # the largest still works
 
 
+def test_prune_cuts_at_the_age_given():
+    _job_folder("justover", days_ago=30.01, exit_code=0)
+    _job_folder("justunder", days_ago=29.99, exit_code=0)
+    assert harness.job_prune().removed == ["justover"]
+    assert harness.job_prune(days=29).removed == ["justunder"]
+
+
 def test_prune_reads_a_start_time_without_a_zone_as_local_time():
     for job_id, days_ago in (("naiveold", 40), ("naivenew", 2)):
         job_file = _job_folder(job_id, exit_code=0) / "job.json"
