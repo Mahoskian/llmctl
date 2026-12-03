@@ -330,6 +330,17 @@ def test_a_summary_kept_by_an_older_reading_is_rebuilt(served):
     assert json.loads(summary.read_text())["version"] == jobs.SUMMARY_VERSION
 
 
+def test_a_summary_points_at_the_output_where_the_state_dir_is_now(served, tmp_path, monkeypatch):
+    first = harness.ask("agent", "one")
+    moved = tmp_path / "moved"
+    shutil.move(tmp_path / "state", moved)
+    monkeypatch.setenv("XDG_STATE_HOME", str(moved))
+    again = harness.result(first.job)
+    assert again.output_path == moved / "llmctl" / "jobs" / first.job / "out.jsonl"
+    assert again.output_path.exists()
+    assert again.model_copy(update={"output_path": first.output_path}) == first
+
+
 def test_prune_removes_old_finished_tasks_and_keeps_running_and_recent_ones(served):
     session = config.load().session  # the stand-in server's session, which is up
     _job_folder("olddone", days_ago=40, exit_code=0)
