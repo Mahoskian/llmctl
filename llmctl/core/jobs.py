@@ -3,7 +3,7 @@
 Each task gets a directory under the state dir:
 
     job.json     what was asked, where, and with which command
-    out.jsonl    the harness's output, one JSON event per line as it happens
+    out.jsonl    the harness's output as it happens, read as its harness's `output` setting says
     err.log      its stderr
     exit         its exit code, written when it ends
     lock         held while a foreground task runs (a detached one has its own tmux pane)
@@ -25,7 +25,7 @@ import subprocess
 import uuid
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import Any
+from typing import Any, Protocol
 
 from pydantic import BaseModel
 
@@ -42,7 +42,7 @@ LOCK = "lock"
 SUMMARY = "summary.json"
 # Raise it whenever result() reads a job differently: summaries kept under an
 # older number are then ignored and rebuilt from the job's output.
-SUMMARY_VERSION = 1
+SUMMARY_VERSION = 2
 
 
 class Boot(BaseModel):
@@ -67,6 +67,10 @@ class Job(BaseModel):
     tmux_server: TmuxServer | None = None  # the one that holds the session
     tmux_pane: str | None = None  # the job's own pane; its session can outlive it
     boot: Boot | None = None  # where it started; a later boot there proves it over
+    # How its output is read, fixed when it starts so a later change to the harness's
+    # setting does not change how it reads. A job written before the setting existed
+    # was read as stream-json, so it still is.
+    output: str = "stream-json"
 
 
 def jobs_dir() -> Path:
@@ -174,6 +178,7 @@ def build(
         approval=approval,
         worktree=worktree,
         started_at=datetime.now(UTC),
+        output=output_format(harness.output),
     )
 
 
@@ -277,6 +282,87 @@ def _tail(path: Path, lines: int = 5) -> str:
         return ""
 
 
+class OutputFormat(Protocol):
+    """How a harness's headless output is read."""
+
+    def progress(self, output: Path) -> str:
+        """How far a running job has got, from its output so far."""
+        ...
+
+    def finish(self, output: Path, out: AskResult) -> None:
+        """Fill in `out` (its answer, `ok`, ...) from a finished job's output.
+
+        `out.exit_code` is already set.
+        """
+        ...
+
+
+class StreamJson:
+    """One JSON event per line, the last a `result` event (Qwen Code's stream-json)."""
+
+    def progress(self, output: Path) -> str:
+        events = _events(output)
+        said = [text for e in events if e.get("type") == "assistant" and (text := _text(e))]
+        return f"{len(events)} events so far" + (f"; last: {said[-1][:200]}" if said else "")
+
+    def finish(self, output: Path, out: AskResult) -> None:
+        events = _events(output)
+        final = next((e for e in reversed(events) if e.get("type") == "result"), None)
+        if final is not None:
+            out.answer = final.get("result") if isinstance(final.get("result"), str) else None
+            out.session_id = final.get("session_id") or out.session_id
+            out.turns = final.get("num_turns")
+            if isinstance(final.get("duration_ms"), int | float):
+                out.seconds = round(final["duration_ms"] / 1000, 1)
+            usage = final.get("usage") or {}
+            out.input_tokens = usage.get("input_tokens")
+            out.output_tokens = usage.get("output_tokens")
+            out.denials = [
+                str(d.get("tool_name") or d) if isinstance(d, dict) else str(d)
+                for d in final.get("permission_denials") or []
+            ]
+            out.ok = out.exit_code == 0 and not final.get("is_error")
+        elif out.exit_code == 0 and not events:
+            # A harness that prints plain text rather than events.
+            Text().finish(output, out)
+
+
+class Text:
+    """Plain text: the output itself is the answer."""
+
+    def progress(self, output: Path) -> str:
+        try:
+            lines = [
+                line for line in output.read_text(errors="replace").splitlines() if line.strip()
+            ]
+        except OSError:
+            lines = []
+        return f"{len(lines)} lines so far" + (
+            f"; last: {lines[-1].strip()[:200]}" if lines else ""
+        )
+
+    def finish(self, output: Path, out: AskResult) -> None:
+        # The whole output as printed (newline="" keeps its line ends), less the
+        # blank space around it; the first line keeps its indentation.
+        try:
+            with output.open(errors="replace", newline="") as f:
+                text = f.read().rstrip()
+        except OSError:
+            text = ""
+        blank = text[: len(text) - len(text.lstrip())]
+        text = text[max(blank.rfind("\n"), blank.rfind("\r")) + 1 :]
+        out.answer = text or None
+        out.ok = out.exit_code == 0 and bool(text)
+
+
+FORMATS: dict[str, OutputFormat] = {"stream-json": StreamJson(), "text": Text()}
+
+
+def output_format(name: str) -> str:
+    """The format a harness's `output` setting names; one not known is read as text."""
+    return name if name in FORMATS else "text"
+
+
 class _Summary(BaseModel):
     version: int
     result: AskResult
@@ -357,39 +443,21 @@ def result(job_id: str) -> AskResult:
         out.state = "lost"
         out.detail = "it ended without reporting an exit code (killed, or the machine restarted)"
         return out
-    events = _events(out.output_path)
+    reader = FORMATS[output_format(job.output)]
     if exit_code is not None:
-        ended = _ended(out.model_copy(update={"exit_code": exit_code}), events)
+        ended = _ended(out.model_copy(update={"exit_code": exit_code}), reader)
         if over:
             _keep_summary(job_id, ended)
         if ended.ok or over:
             return ended
     out.tmux_session = job.tmux_session if in_tmux else None
-    said = [text for e in events if e.get("type") == "assistant" and (text := _text(e))]
-    out.detail = f"{len(events)} events so far" + (f"; last: {said[-1][:200]}" if said else "")
+    out.detail = reader.progress(out.output_path)
     return out
 
 
-def _ended(out: AskResult, events: list[dict[str, Any]]) -> AskResult:
+def _ended(out: AskResult, reader: OutputFormat) -> AskResult:
     """`out` filled in from the output of a job that has written its exit code."""
-    final = next((e for e in reversed(events) if e.get("type") == "result"), None)
-    if final is not None:
-        out.answer = final.get("result") if isinstance(final.get("result"), str) else None
-        out.session_id = final.get("session_id") or out.session_id
-        out.turns = final.get("num_turns")
-        if isinstance(final.get("duration_ms"), int | float):
-            out.seconds = round(final["duration_ms"] / 1000, 1)
-        usage = final.get("usage") or {}
-        out.input_tokens, out.output_tokens = usage.get("input_tokens"), usage.get("output_tokens")
-        out.denials = [
-            str(d.get("tool_name") or d) if isinstance(d, dict) else str(d)
-            for d in final.get("permission_denials") or []
-        ]
-        out.ok = out.exit_code == 0 and not final.get("is_error")
-    elif out.exit_code == 0 and not events:
-        # A harness that prints plain text rather than events.
-        text = _tail(out.output_path, lines=10_000)
-        out.answer, out.ok = text or None, bool(text)
+    reader.finish(out.output_path, out)
     out.state = "done" if out.ok else "failed"
     if not out.ok:
         out.detail = (

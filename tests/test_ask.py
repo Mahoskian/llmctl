@@ -409,6 +409,17 @@ def test_a_summary_kept_by_an_older_reading_is_rebuilt(served):
     assert json.loads(summary.read_text())["version"] == jobs.SUMMARY_VERSION
 
 
+def test_a_plain_text_summary_kept_before_text_answers_is_rebuilt(served):
+    # Version 1 read plain text stripped and with its line ends folded to \n.
+    _add_harness("plain", "printf '  indented\\r\\nnext\\n'", None)
+    first = harness.ask("plain", "one")
+    assert first.answer == "  indented\r\nnext"
+    summary = jobs.jobs_dir() / first.job / "summary.json"
+    stale = first.model_copy(update={"answer": "indented\nnext"})
+    summary.write_text(json.dumps({"version": 1, "result": stale.model_dump(mode="json")}))
+    assert harness.result(first.job) == first
+
+
 def test_a_summary_points_at_the_output_where_the_state_dir_is_now(served, tmp_path, monkeypatch):
     first = harness.ask("agent", "one")
     moved = tmp_path / "moved"
@@ -812,3 +823,141 @@ def test_plain_text_harness_output_is_still_an_answer(served, tmp_path):
     (folder / "exit").write_text("0\n")
     result = harness.result("abc123")
     assert (result.state, result.answer) == ("done", "Just some text.\nSecond line.")
+
+
+def _add_harness(name: str, script: str, output: str | None) -> None:
+    """A harness that runs `script` with the prompt as its $0, its output read as `output`."""
+    setting = f"output = {json.dumps(output)}\n" if output is not None else ""
+    script = script.replace("{", "{{").replace("}", "}}")  # not placeholders
+    path = config.config_path()
+    path.write_text(
+        path.read_text()
+        + f"\n[harnesses.{name}]\ncommand = {json.dumps(['sh', '-c', script])}\nask = []\n"
+        + setting
+    )
+
+
+# A line a stream-json reading would take as the answer, to show it is not read that way.
+EVENT_LINE = json.dumps({"type": "result", "result": "the answer in an event"})
+
+
+def test_a_text_harness_answers_with_its_whole_output(served):
+    _add_harness("plain", f"echo said $0; echo '{EVENT_LINE}'", "text")
+    result = harness.ask("plain", "write it")
+    assert (result.state, result.ok, result.exit_code) == ("done", True, 0)
+    assert result.answer == f"said write it\n{EVENT_LINE}"
+    assert (result.turns, result.seconds, result.input_tokens) == (None, None, None)
+    assert jobs.load(result.job).output == "text"
+    assert harness.result(result.job) == result
+
+
+def test_an_unknown_output_format_is_read_as_text(served):
+    _add_harness("odd", f"echo said $0; echo '{EVENT_LINE}'", "yaml")
+    result = harness.ask("odd", "write it")
+    assert (result.state, result.answer) == ("done", f"said write it\n{EVENT_LINE}")
+    assert jobs.load(result.job).output == "text"  # what it was read as, fixed for this job
+    assert [jobs.output_format(n) for n in ("stream-json", "text", "yaml", "")] == [
+        "stream-json",
+        "text",
+        "text",
+        "text",
+    ]
+
+
+def test_without_the_setting_a_harness_is_read_as_stream_json(served):
+    _add_harness("events", f"echo '{EVENT_LINE}'", None)
+    result = harness.ask("events", "write it")
+    assert (result.state, result.answer) == ("done", "the answer in an event")
+    assert jobs.load(result.job).output == "stream-json"
+    assert config.load().harnesses["qwen"].output == "stream-json"
+
+
+def test_a_failed_text_harness_says_why(served):
+    _add_harness("plain", "echo partial; echo the model went away >&2; exit 4", "text")
+    result = harness.ask("plain", "write it")
+    assert (result.state, result.ok, result.exit_code) == ("failed", False, 4)
+    assert (result.answer, result.detail) == ("partial", "the model went away")
+
+    _add_harness("mute", "true", "text")
+    silent = harness.ask("mute", "write it")
+    assert (silent.state, silent.answer, silent.detail) == (
+        "failed",
+        None,
+        "exit code 0, no answer",
+    )
+
+
+def test_a_text_answer_is_the_output_as_printed_however_long(served):
+    # Blank lines around it go; the indentation, the line ends and every line stay.
+    script = "printf '\\n \\n    def f():\\r\\n\\f        return 1\\n'; seq 1 10005; echo"
+    _add_harness("long", script, "text")
+    result = harness.ask("long", "count")
+    numbers = "\n".join(str(n) for n in range(1, 10006))
+    assert (result.state, result.ok) == ("done", True)
+    assert result.answer == f"    def f():\r\n\f        return 1\n{numbers}"
+
+
+def test_a_text_answer_loses_blank_ends_and_survives_bad_bytes(served):
+    cases = {
+        "cr": ("printf '\\r\\r  x\\n'", "  x"),  # blank lines ended by a bare CR go too
+        "spaces": ("printf 'x  \\n  y   \\n\\n'", "x  \n  y"),  # and blank space at the end
+        "bytes": ("printf '\\377\\376 ok\\n'", "�� ok"),  # not UTF-8: replaced
+    }
+    for name, (script, answer) in cases.items():
+        _add_harness(name, script, "text")
+        result = harness.ask(name, "p")
+        assert (name, result.state, result.answer) == (name, "done", answer)
+
+
+def test_a_text_job_whose_output_is_gone_has_no_answer():
+    folder = _job_folder("gone", exit_code=0)
+    job = jobs.load("gone").model_copy(update={"output": "text"})
+    (folder / "job.json").write_text(job.model_dump_json())
+    (folder / "out.jsonl").unlink()
+    result = harness.result("gone")
+    assert (result.state, result.ok, result.answer) == ("failed", False, None)
+
+
+def test_a_job_of_a_format_not_known_here_is_read_as_text():
+    # A job.json written by a newer llmctl, naming a format added later.
+    folder = _job_folder("newer", exit_code=0)
+    job = jobs.load("newer").model_copy(update={"output": "yaml"})
+    (folder / "job.json").write_text(job.model_dump_json())
+    result = harness.result("newer")
+    assert (result.state, result.answer) == ("done", (folder / "out.jsonl").read_text().strip())
+
+
+def test_a_running_text_harness_reports_its_lines_so_far():
+    folder = _job_folder("plainrun")
+    job = jobs.load("plainrun").model_copy(update={"output": "text"})
+    (folder / "job.json").write_text(job.model_dump_json())
+    (folder / "out.jsonl").write_text(f"first\n\n{EVENT_LINE}\n")
+    with open(folder / "lock", "w") as lock:  # the run, still holding it
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        running = harness.result("plainrun")
+    assert (running.state, running.detail) == ("running", f"2 lines so far; last: {EVENT_LINE}")
+
+
+@pytest.mark.parametrize(
+    ("exit_code", "copied", "meanwhile", "ends_as"),
+    [
+        (0, "", ("running", "0 lines so far"), "failed"),  # no answer copied yet
+        (3, "partial\n", ("running", "1 lines so far; last: partial"), "failed"),
+        (0, "an answer\n", ("done", None), "done"),  # already a success, as before
+    ],
+)
+def test_a_text_job_with_an_exit_code_is_running_until_over_unless_already_a_success(
+    exit_code, copied, meanwhile, ends_as
+):
+    # The wrapper has written its exit code while tee may still be copying the output.
+    folder = _job_folder("copying", exit_code=exit_code)
+    job = jobs.load("copying").model_copy(update={"output": "text"})
+    (folder / "job.json").write_text(job.model_dump_json())
+    (folder / "out.jsonl").write_text(copied)
+    with open(folder / "lock", "w") as lock:  # the run, still holding it
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        seen = harness.result("copying")
+    assert (seen.state, seen.detail) == meanwhile
+    assert not (folder / "summary.json").exists()  # kept only once the job is over
+    assert harness.result("copying").state == ends_as
+    assert (folder / "summary.json").exists()
