@@ -5,6 +5,8 @@ from __future__ import annotations
 import json
 import shutil
 import time
+from concurrent.futures import ThreadPoolExecutor
+from datetime import UTC, datetime
 
 import pytest
 from typer.testing import CliRunner
@@ -12,7 +14,8 @@ from typer.testing import CliRunner
 from llmctl.cli import app
 from llmctl.commands import harness, start, status
 from llmctl.core import jobs
-from llmctl.core.models import AskResult, LlmctlError
+from llmctl.core.models import AskResult, HarnessEnv, LlmctlError
+from llmctl.ui import views
 
 pytestmark = pytest.mark.skipif(shutil.which("tmux") is None, reason="tmux is not installed")
 runner = CliRunner()
@@ -117,6 +120,36 @@ def test_detached_task_reports_progress_and_can_be_cancelled(served):
     cancelled = harness.cancel(started.job)
     assert cancelled.state == "lost"  # killed before it could report an exit code
     assert status.run().state == "running"  # the model server is untouched
+
+
+def test_foreground_task_in_flight_is_running_not_lost(tmp_path, capsys):
+    # A foreground task has no tmux session; while it runs it must not look killed.
+    go = tmp_path / "go"
+    job = jobs.Job(
+        id="fg0001",
+        harness="agent",
+        prompt="wait",
+        cwd=str(tmp_path),
+        command=["sh", "-c", 'while [ ! -e "$0" ]; do sleep 0.05; done; echo finished', str(go)],
+        started_at=datetime.now(UTC),
+    )
+    settings = HarnessEnv(url="http://127.0.0.1:1/v1", model="m", variables={})
+    with ThreadPoolExecutor(1) as pool:
+        running = pool.submit(jobs.run, job, settings)
+        try:
+            while not (jobs.jobs_dir() / job.id / "job.json").exists():
+                time.sleep(0.02)
+            current = jobs.result(job.id)
+            listed = jobs.listing().jobs
+        finally:
+            go.touch()  # always let the task end, or the pool would wait on it forever
+        finished = running.result(timeout=10)
+    assert (current.state, current.tmux_session) == ("running", None)
+    assert [j.state for j in listed] == ["running"]
+    assert (finished.state, finished.answer) == ("done", "finished")
+    views.show_ask(current)
+    shown = capsys.readouterr().out
+    assert "running" in shown and "tmux attach" not in shown  # there is no session to watch
 
 
 def test_jobs_lists_newest_first(served):

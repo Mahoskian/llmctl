@@ -295,7 +295,8 @@ def show_ask(result: AskResult) -> None:
         _plain(f"refused under '{result.approval}' approval: {', '.join(result.denials)}")
     if result.state == "running":
         _plain(f"check: llmctl harness result {result.job}")
-        _plain(f"watch: tmux attach -t {result.tmux_session}")
+        if result.tmux_session:  # a foreground task in flight has none
+            _plain(f"watch: tmux attach -t {result.tmux_session}")
     elif result.state == "done":
         _plain(f'continue: llmctl harness ask {result.harness} -r {result.job} "..."')
 

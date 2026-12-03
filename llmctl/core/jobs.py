@@ -6,6 +6,7 @@ Each task gets a directory under the state dir:
     out.jsonl    the harness's output, one JSON event per line as it happens
     err.log      its stderr
     exit         its exit code, written when it ends
+    lock         held while a foreground task runs (a detached one has its tmux session)
 
 A foreground task and a detached one write the same files, so `result` reads
 both the same way, and a task can be read back long after it ran.
@@ -13,6 +14,7 @@ both the same way, and a task can be read back long after it ran.
 
 from __future__ import annotations
 
+import fcntl
 import json
 import os
 import secrets
@@ -31,6 +33,8 @@ from .tmux import TmuxError, TmuxSession
 # Runs the harness, keeps its stderr and exit code, and copies its output to the
 # terminal as well as the file so a detached job can be watched in tmux.
 WRAPPER = '{ "$@" 2>"$LLMCTL_ERR"; echo $? >"$LLMCTL_EXIT"; } | tee "$LLMCTL_OUT"'
+
+LOCK = "lock"
 
 
 class Job(BaseModel):
@@ -167,11 +171,34 @@ def run(job: Job, settings: HarnessEnv, *, detach: bool = False) -> AskResult:
         except TmuxError as exc:
             raise LlmctlError(str(exc)) from exc
     else:
-        _save(job)
-        subprocess.run(
-            wrapped, cwd=job.cwd, env={**os.environ, **env}, stdout=subprocess.DEVNULL, check=False
-        )
+        _dir(job.id).mkdir(parents=True, exist_ok=True)
+        with open(_dir(job.id) / LOCK, "w") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            _save(job)
+            # The wrapper inherits the lock, so it stays held for as long as the
+            # harness and tee run, even if this process is killed first.
+            subprocess.run(
+                wrapped,
+                cwd=job.cwd,
+                env={**os.environ, **env},
+                stdout=subprocess.DEVNULL,
+                check=False,
+                pass_fds=(lock.fileno(),),
+            )
     return result(job.id)
+
+
+def _held(job_id: str) -> bool:
+    """True while a foreground run of `job_id` still holds its lock."""
+    try:
+        with open(_dir(job_id) / LOCK) as lock:
+            try:
+                fcntl.flock(lock, fcntl.LOCK_SH | fcntl.LOCK_NB)
+            except BlockingIOError:
+                return True
+            return False
+    except OSError:
+        return False
 
 
 def _events(path: Path) -> list[dict[str, Any]]:
@@ -233,8 +260,9 @@ def result(job_id: str) -> AskResult:
 
     if out.exit_code is None:
         session = TmuxSession(name=job.tmux_session) if job.tmux_session else None
-        if session is not None and session.exists():
-            out.tmux_session = session.name
+        in_tmux = session is not None and session.exists()
+        if in_tmux or _held(job_id):
+            out.tmux_session = session.name if in_tmux else None
             said = [text for e in events if e.get("type") == "assistant" and (text := _text(e))]
             out.detail = f"{len(events)} events so far" + (
                 f"; last: {said[-1][:200]}" if said else ""
