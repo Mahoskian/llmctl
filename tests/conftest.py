@@ -22,8 +22,12 @@ from pathlib import Path
 import jsonschema
 import pytest
 
-# typer vendors click and exposes no public way to the running command's context.
-from typer._click.globals import get_current_context
+# Newer typer vendors click and exposes no public way to the running command's context;
+# older typer, which pyproject.toml still allows, runs on click itself.
+try:
+    from typer._click.globals import get_current_context
+except ImportError:
+    from click import get_current_context
 
 import llmctl.commands
 from llmctl import cli
