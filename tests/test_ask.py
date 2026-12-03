@@ -39,16 +39,19 @@ def _job_folder(
     tmux_session=None,
     tmux_server=None,
     boot=None,
+    url=None,
+    harness="agent",
 ) -> Path:
     """A job's folder as a run leaves it, for a job started `days_ago` days back."""
     folder = jobs.jobs_dir() / job_id
     folder.mkdir(parents=True)
     job = jobs.Job(
         id=job_id,
-        harness="agent",
+        harness=harness,
         prompt="hi",
         cwd=str(folder),
         command=["x"],
+        url=url,
         started_at=datetime.now(UTC) - timedelta(days=days_ago),
         detached=tmux_session is not None,
         tmux_session=tmux_session,
@@ -85,6 +88,7 @@ def test_ask_runs_the_task_and_returns_its_answer(served, fake):
     assert (result.input_tokens, result.output_tokens) == (9000, 40)
     assert result.session_id and result.output_path.exists()
     assert harness.result(result.job) == result  # readable again later
+    assert jobs.load(result.job).url == url  # the server it went to, kept with the job
 
 
 def test_resume_by_job_id_continues_the_conversation_where_it_ran(served, tmp_path, monkeypatch):
@@ -161,6 +165,68 @@ def test_detached_task_reports_progress_and_can_be_cancelled(served):
     cancelled = harness.cancel(started.job)
     assert cancelled.state == "lost"  # killed before it could report an exit code
     assert status.run().state == "running"  # the model server is untouched
+
+
+def test_ask_warns_while_another_task_is_running_on_the_server(served):
+    first = harness.ask("agent", "SLOW task", detach=True)
+    try:
+        assert first.warnings == []  # a lone task
+        second = harness.ask("agent", "write the docs")
+        assert second.state == "done"
+        [warning] = second.warnings
+        assert warning.startswith(f"job {first.job} (agent) is still running on this server")
+        assert "share a slot" in warning and "re-evaluates the prompt" in warning
+        assert harness.result(second.job).warnings == []  # said as it started, not kept
+
+        third = harness.ask("agent", "SLOW too", detach=True)
+        try:
+            assert third.warnings == second.warnings  # the second has ended: not named
+            fourth = harness.ask("agent", "write more docs")
+            [warning] = fourth.warnings
+            named = ", ".join(f"{j} (agent)" for j in sorted([first.job, third.job]))
+            assert warning.startswith(f"jobs {named} are still running")
+        finally:
+            harness.cancel(third.job)
+    finally:
+        harness.cancel(first.job)
+    assert harness.ask("agent", "alone again").warnings == []  # cancelled ones are over
+
+
+def _hold(folder: Path):
+    """The lock a foreground run holds while it runs; closing it ends the run."""
+    lock = open(folder / "lock", "w")
+    fcntl.flock(lock, fcntl.LOCK_EX)
+    return lock
+
+
+def test_ask_names_only_running_tasks_known_to_be_on_its_server(served, fake):
+    url = f"http://127.0.0.1:{fake}/v1"
+    with contextlib.ExitStack() as held:
+        held.enter_context(_hold(_job_folder("othsrv", url="http://127.0.0.1:1/v1")))
+        held.enter_context(_hold(_job_folder("oldjob")))  # from before jobs kept their server
+        _job_folder("ended0", url=url, exit_code=0)
+        assert harness.ask("agent", "go").warnings == []
+
+        # Its harness name is rich markup: the human view must print it as written.
+        held.enter_context(_hold(_job_folder("same00", url=url, harness="[red]agent[/]")))
+        out = runner.invoke(app, ["harness", "ask", "agent", "go", "--json"])
+        assert out.exit_code == 0, out.output
+        [warning] = json.loads(out.stdout)["warnings"]
+        assert warning.startswith("job same00 ([red]agent[/]) is still running")
+
+        out = runner.invoke(app, ["harness", "ask", "agent", "go"])
+        assert out.exit_code == 0, out.output
+        assert f"warning: {warning}" in out.stdout  # one line, whatever the terminal width
+
+
+def test_ask_is_not_stopped_by_a_running_task_it_cannot_read(served, fake):
+    url = f"http://127.0.0.1:{fake}/v1"
+    folder = _job_folder("weird0", url=url)
+    odd = {"type": "assistant", "message": "not an object"}  # its reader raises on this
+    (folder / "out.jsonl").write_text(json.dumps(odd) + "\n")
+    with _hold(folder):
+        outcome = harness.ask("agent", "go")
+    assert outcome.state == "done" and outcome.warnings == []
 
 
 def test_foreground_task_in_flight_is_running_not_lost(tmp_path, capsys):

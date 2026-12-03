@@ -5,6 +5,7 @@ from __future__ import annotations
 import shlex
 import sys
 
+from rich.markup import escape
 from rich.table import Table
 
 from ..core.models import (
@@ -307,6 +308,8 @@ def show_ask(result: AskResult) -> None:
             _plain(f"watch: tmux attach -t {result.tmux_session}")
     elif result.state == "done":
         _plain(f'continue: llmctl harness ask {result.harness} -r {result.job} "..."')
+    for warning in result.warnings:  # it names harnesses, so markup is escaped
+        console.print(f"[yellow]warning:[/] {escape(warning)}", highlight=False, soft_wrap=True)
 
 
 def show_jobs(result: JobList) -> None:

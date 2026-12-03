@@ -154,7 +154,8 @@ def ask(
     how much it may do unasked; the default lets it edit files but not run
     shell commands. `worktree` makes it work in a git worktree of that name.
     With `detach` it starts in tmux and returns at once with state "running";
-    read it later with `result()`.
+    read it later with `result()`. Its `warnings` name any other job still
+    running on the same server, which makes both slow.
     """
     settings = env(host=host, port=port)
     job = jobs.build(
@@ -162,7 +163,10 @@ def ask(
     )
     if shutil.which(job.command[0]) is None:
         raise LlmctlError(f"command not found: {job.command[0]}", code=ErrorCode.COMMAND_NOT_FOUND)
-    return jobs.run(job, settings, detach=detach)
+    warnings = jobs.busy_warnings(settings.url)  # before it starts: the others may end first
+    outcome = jobs.run(job, settings, detach=detach)
+    outcome.warnings = warnings
+    return outcome
 
 
 def result(job: str, *, wait: bool = False, timeout: float = 3600.0) -> AskResult:
