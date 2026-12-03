@@ -29,13 +29,6 @@ from llmctl.ui import views
 
 pytestmark = pytest.mark.skipif(shutil.which("tmux") is None, reason="tmux is not installed")
 runner = CliRunner()
-real_boot_time = jobs._boot_time
-
-
-@pytest.fixture(autouse=True)
-def booted_long_ago(monkeypatch):
-    """A machine up since long before any job here, so no job reads as over by a reboot."""
-    monkeypatch.setattr(jobs, "_boot_time", lambda: datetime.now(UTC) - timedelta(days=1000))
 
 
 def _job_folder(
@@ -45,6 +38,7 @@ def _job_folder(
     exit_code: int | None = None,
     tmux_session=None,
     tmux_server=None,
+    boot=None,
 ) -> Path:
     """A job's folder as a run leaves it, for a job started `days_ago` days back."""
     folder = jobs.jobs_dir() / job_id
@@ -59,6 +53,7 @@ def _job_folder(
         detached=tmux_session is not None,
         tmux_session=tmux_session,
         tmux_server=tmux_server,
+        boot=boot,
     )
     (folder / "job.json").write_text(job.model_dump_json())
     (folder / "out.jsonl").write_text(json.dumps({"type": "result", "result": "an answer"}) + "\n")
@@ -402,6 +397,7 @@ def test_prune_keeps_a_detached_task_its_tmux_server_does_not_say_has_stopped(
             "pid": int(pid),
             "started": int(since),
         }
+        assert written["boot"] == jobs._boot().model_dump()
 
         # Pruned later from elsewhere, by a client that finds no server or another one.
         monkeypatch.chdir(tmp_path)
@@ -460,25 +456,42 @@ def test_prune_keeps_a_detached_task_when_a_new_tmux_server_took_its_socket_path
             os.kill(int(first), signal.SIGTERM)  # the job's server, now out of reach
 
 
-def test_prune_takes_a_detached_task_started_before_the_last_boot_as_over(tmp_path, monkeypatch):
+def test_prune_takes_a_detached_task_started_before_its_machine_last_booted_as_over(
+    tmp_path, monkeypatch
+):
     hidden = TmuxServer(socket=str(tmp_path / "hidden.sock"), pid=1, started=1)
-    _job_folder("before", days_ago=40, tmux_session="llmctl-job-before", tmux_server=hidden)
-    _job_folder("noserver", days_ago=40, tmux_session="llmctl-job-noserver")  # made before
-    _job_folder("after", days_ago=20, tmux_session="llmctl-job-after", tmux_server=hidden)
+    earlier = jobs.Boot(machine="here", id="earlier")
+    for job_id, boot in (
+        ("rebooted", earlier),
+        ("thisboot", jobs.Boot(machine="here", id="now")),
+        ("elsewhere", jobs.Boot(machine="there", id="earlier")),  # a shared state folder
+        ("unknown", None),  # nothing recorded: started where the ids cannot be read
+    ):
+        _job_folder(job_id, days_ago=40, tmux_session=f"llmctl-job-{job_id}", boot=boot)
+    _job_folder("noserver", days_ago=40, tmux_session="llmctl-job-noserver", boot=earlier)
+    naive = _job_folder("naive", tmux_session="llmctl-job-naive", tmux_server=hidden, boot=earlier)
+    written = json.loads((naive / "job.json").read_text())
+    written["started_at"] = (datetime.now() - timedelta(days=40)).isoformat()  # no zone
+    (naive / "job.json").write_text(json.dumps(written))
     _job_folder("newdone", days_ago=10, exit_code=0)
 
-    monkeypatch.setattr(jobs, "_boot_time", lambda: None)  # not known (not Linux): no proof
+    monkeypatch.setattr(jobs, "_boot", lambda: None)  # not known (not Linux): no proof
     assert harness.job_prune(days=1).removed == ["newdone"]
-    monkeypatch.setattr(jobs, "_boot_time", lambda: datetime.now(UTC) - timedelta(days=30))
-    assert harness.job_prune(days=1).removed == ["before", "noserver"]
-    assert [p.name for p in jobs.jobs_dir().iterdir()] == ["after"]
+    monkeypatch.setattr(jobs, "_boot", lambda: jobs.Boot(machine="here", id="now"))
+    assert harness.job_prune(days=1).removed == ["naive", "noserver", "rebooted"]
+    assert sorted(p.name for p in jobs.jobs_dir().iterdir()) == [
+        "elsewhere",
+        "thisboot",
+        "unknown",
+    ]
 
 
-@pytest.mark.skipif(not Path("/proc/uptime").exists(), reason="reads Linux's /proc")
-def test_boot_time_is_now_less_the_uptime():
-    uptime = float(Path("/proc/uptime").read_text().split()[0])
-    expected = datetime.now(UTC) - timedelta(seconds=uptime)
-    assert abs(real_boot_time() - expected) < timedelta(seconds=5)
+@pytest.mark.skipif(not Path("/proc/sys/kernel/random/boot_id").exists(), reason="Linux only")
+def test_boot_is_this_machines_id_and_its_kernels_boot_id():
+    assert jobs._boot() == jobs.Boot(
+        machine=Path("/etc/machine-id").read_text().strip(),
+        id=Path("/proc/sys/kernel/random/boot_id").read_text().strip(),
+    )
 
 
 def test_prune_keeps_a_task_whose_start_time_it_cannot_read_and_prunes_the_rest():
