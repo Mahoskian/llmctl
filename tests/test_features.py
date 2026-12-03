@@ -687,6 +687,15 @@ def test_a_comment_right_above_a_header_stays_when_the_tables_are_out_of_order(t
     )
 
 
+def test_a_table_added_after_blank_lines_gets_one_blank_line_before_it(gguf_dir, tmp_path):
+    file = gguf_dir / "Org" / "Cool-Model-GGUF" / "Cool-Model-Q4_K_M.gguf"
+    cfg = tmp_path / "config" / "llmctl" / "config.toml"
+    original = cfg.read_text()
+    cfg.write_text(original + "\n\n\n")
+    model.add(file, name="cool")
+    assert cfg.read_text().startswith(original + "\n[models.cool]\n")
+
+
 def test_a_document_still_finds_its_tables_after_a_comment_moves_up():
     document = tomlkit.parse(
         'server = "x"\n\n[harnesses.old]\ncommand = ["old"]\n# Mine.\n[harnesses.mine]\n'

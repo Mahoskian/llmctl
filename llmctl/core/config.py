@@ -192,8 +192,9 @@ def edit(change: Callable[[tomlkit.TOMLDocument], None]) -> Path:
     path = config_path()
     text = read(path)
     try:
-        # Without a final newline, a table added at the end would butt onto the last line.
-        document = tomlkit.parse(text if text.endswith("\n") else text + "\n")
+        # One final newline: without it a table added at the end would butt onto the last
+        # line, and blank lines after it would sit between the file and the new table.
+        document = tomlkit.parse(text.rstrip("\n") + "\n")
         change(document)
     except TOMLKitError as exc:
         raise LlmctlError(f"bad config file: {exc}", code=ErrorCode.BAD_CONFIG) from exc
