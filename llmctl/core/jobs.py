@@ -488,6 +488,30 @@ def listing(limit: int = 20) -> JobList:
     return JobList(jobs=found[:limit])
 
 
+def busy_warnings(url: str) -> list[str]:
+    """A warning naming the jobs still running on the server at `url`, if there are any."""
+    others = []
+    for job_id in sorted(_ids()):
+        job = load(job_id)
+        if job is None or job.url != url:
+            continue  # another server's, or from before jobs recorded theirs
+        try:
+            current = result(job_id)
+        except LlmctlError:
+            continue
+        if current.state == "running":
+            others.append(f"{job_id} ({job.harness})")
+    if not others:
+        return []
+    named = f"job {others[0]} is" if len(others) == 1 else f"jobs {', '.join(others)} are"
+    # One slot because llmctl starts llama-server with --parallel 1.
+    return [
+        f"{named} still running on this server, which has one slot: the jobs take turns, "
+        "and each turn re-evaluates the prompt another job's turn pushed out of the cache, "
+        "so all of them run slower"
+    ]
+
+
 def _boot() -> Boot | None:
     """This machine and its boot, or None where they cannot be read (not Linux)."""
     try:

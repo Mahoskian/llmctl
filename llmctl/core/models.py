@@ -291,6 +291,8 @@ class AskResult(BaseModel):
     # The tmux session a detached job runs in, while it runs.
     tmux_session: str | None = None
     output_path: Path
+    # Set by `ask` only, as the job starts: e.g. another job still running on its server.
+    warnings: list[str] = Field(default_factory=list)
 
 
 class JobList(BaseModel):
