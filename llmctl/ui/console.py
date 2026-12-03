@@ -29,6 +29,7 @@ def emit[T: BaseModel](result: T, as_json: bool, render: Callable[[T], None]) ->
 def fail(error: LlmctlError) -> NoReturn:
     """Print `error` as one line on stderr and exit with its code's exit code."""
     line = error.message if error.hint is None else f"{error.message}; {error.hint}"
-    # Escaped: messages hold config headers like [models.x], which rich takes for markup.
-    err.print(f"[red]error:[/red] {escape(line)}", highlight=False)
+    # Escaped, and no emoji: messages hold config headers like [models.x] and user input
+    # like :fire:, which rich would turn into markup and emoji.
+    err.print(f"[red]error:[/red] {escape(line)}", highlight=False, emoji=False)
     raise SystemExit(error.code.exit_code)

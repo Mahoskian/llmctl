@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import ast
+import copy
 import os
+import pickle
 import re
 import shutil
 from pathlib import Path
@@ -11,7 +13,7 @@ from pathlib import Path
 import pytest
 
 from llmctl import cli
-from llmctl.commands import harness, restart, start
+from llmctl.commands import harness, model, restart, start
 from llmctl.core import bench, config, harnesses, jobs
 from llmctl.core.errors import ErrorCode, ExitCode
 from llmctl.core.models import LlmctlError
@@ -45,6 +47,14 @@ def test_codes_are_unique_and_each_has_an_error_class():
     # Usage means it never ran, so only these two share typer's exit code.
     usage = {code for code in ErrorCode if code.exit_code == ExitCode.USAGE}
     assert usage == {ErrorCode.INVALID_ARGUMENT, ErrorCode.UNSUPPORTED}
+
+
+def test_the_error_survives_pickle_and_copy():
+    # A program calling llmctl from a process pool gets the error back through pickle.
+    error = LlmctlError("no", code=ErrorCode.JOB_NOT_FOUND, hint="look elsewhere")
+    for again in (pickle.loads(pickle.dumps(error)), copy.copy(error), copy.deepcopy(error)):
+        assert type(again) is LlmctlError
+        assert (str(again), again.code, again.hint) == ("no", "job_not_found", "look elsewhere")
 
 
 def test_the_code_is_part_of_the_error():
@@ -121,6 +131,13 @@ def _assert_fails(argv, code, exit_code, monkeypatch, capsys):
     assert exit_info.value.code == exit_code
     err = capsys.readouterr().err
     assert err.startswith("error: ") and "Traceback" not in err
+
+
+def test_scan_tells_a_missing_directory_from_a_file(tmp_path):
+    file = tmp_path / "model.gguf"
+    file.write_text("x")
+    assert _code(lambda: model.scan(file)) == "invalid_argument"
+    assert _code(lambda: model.scan(tmp_path / "nowhere")) == "file_not_found"
 
 
 def test_a_config_that_is_not_utf8_is_a_bad_config(monkeypatch, capsys):
@@ -232,3 +249,9 @@ def test_what_to_do_next_is_the_hint_not_the_message(monkeypatch, capsys):
     assert exit_info.value.code == 4
     err = capsys.readouterr().err
     assert err == "error: a harness named 'mine' is already in the config; remove it first\n"
+
+
+def test_the_error_line_shows_emoji_codes_as_written(capsys):
+    with pytest.raises(SystemExit):
+        console.fail(LlmctlError("unknown job ':fire:x:smile:'", code=ErrorCode.JOB_NOT_FOUND))
+    assert capsys.readouterr().err == "error: unknown job ':fire:x:smile:'\n"

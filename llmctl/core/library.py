@@ -91,8 +91,10 @@ def add(
 def scan(directory: Path | None = None, *, add_new: bool = False) -> ScanResult:
     """Find model files under `directory`; with `add_new`, register the new ones."""
     directory = (directory or DEFAULT_SCAN_DIR).expanduser()
-    if not directory.is_dir():
+    if not directory.exists():
         raise LlmctlError(f"not a directory: {directory}", code=ErrorCode.FILE_NOT_FOUND)
+    if not directory.is_dir():
+        raise LlmctlError(f"not a directory: {directory}", code=ErrorCode.INVALID_ARGUMENT)
     configured = {m.file.resolve(): name for name, m in config.load().models.items()}
     entries = []
     for file in sorted(directory.rglob("*.gguf")):

@@ -15,6 +15,7 @@ the exit code, as this table says; it is the one place both are defined.
 from __future__ import annotations
 
 from enum import IntEnum, StrEnum
+from functools import partial
 
 
 class ExitCode(IntEnum):
@@ -74,3 +75,8 @@ class LlmctlError(Exception):
         self.message = message
         self.code = code
         self.hint = hint
+
+    def __reduce__(self):
+        # Exception rebuilds from args alone, which lacks the keyword-only code: pickle and
+        # copy would fail, and so would raising one across a process pool.
+        return partial(type(self), code=self.code, hint=self.hint), (self.message,)
