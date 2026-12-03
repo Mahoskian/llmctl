@@ -62,6 +62,7 @@ class Job(BaseModel):
     prompt: str
     cwd: str
     command: list[str]
+    url: str | None = None  # the server it was sent to; unknown for a job written before
     session_id: str | None = None
     approval: str | None = None
     worktree: str | None = None
@@ -178,6 +179,7 @@ def build(
         prompt=prompt,
         cwd=cwd,
         command=command,
+        url=settings.url,
         session_id=session_id,
         approval=approval,
         worktree=worktree,
@@ -559,6 +561,30 @@ def listing(limit: int = 20) -> JobList:
             continue
     found.sort(key=lambda r: r.started_at, reverse=True)
     return JobList(jobs=found[:limit])
+
+
+def busy_warnings(url: str) -> list[str]:
+    """A warning naming the jobs still running on the server at `url`, if there are any."""
+    others = []
+    for job_id in sorted(_ids()):
+        job = load(job_id)
+        if job is None or job.url != url:
+            continue  # another server's, or from before jobs recorded theirs
+        try:
+            current = result(job_id)
+        except Exception:
+            continue  # a warning must never stop the ask, whatever another job's files hold
+        if current.state == "running":
+            others.append(f"{job_id} ({job.harness})")
+    if not others:
+        return []
+    named = f"job {others[0]} is" if len(others) == 1 else f"jobs {', '.join(others)} are"
+    # The server may not be one llmctl started (--parallel 1), so its slots are not known.
+    return [
+        f"{named} still running on this server, so all of them run slower: jobs that share "
+        "a slot (a server llmctl starts has one) take turns, and each turn re-evaluates "
+        "the prompt another job's turn pushed out of the cache"
+    ]
 
 
 def _boot() -> Boot | None:

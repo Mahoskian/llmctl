@@ -161,7 +161,8 @@ def ask(
     With `detach` it starts in tmux and returns at once with state "running";
     read it later with `result()`. With `on_event`, each event of its output is
     passed to it as it is written, and it returns once the task is over, even
-    with `detach`.
+    with `detach`. Its `warnings` name any other job still running on the same
+    server, which makes both slow.
     """
     settings = env(host=host, port=port)
     job = jobs.build(
@@ -169,7 +170,10 @@ def ask(
     )
     if shutil.which(job.command[0]) is None:
         raise LlmctlError(f"command not found: {job.command[0]}", code=ErrorCode.COMMAND_NOT_FOUND)
-    return jobs.run(job, settings, detach=detach, on_event=on_event)
+    warnings = jobs.busy_warnings(settings.url)  # before it starts: the others may end first
+    outcome = jobs.run(job, settings, detach=detach, on_event=on_event)
+    outcome.warnings = warnings
+    return outcome
 
 
 def result(
