@@ -62,11 +62,20 @@ def test_stop_is_graceful_while_the_pane_is_in_copy_mode(fake):
     assert status.run().state == "stopped"
 
 
+def _until(condition, seconds: float = 10) -> bool:
+    began = time.monotonic()
+    while not condition() and time.monotonic() - began < seconds:
+        time.sleep(0.05)
+    return condition()
+
+
 def test_stop_kills_a_server_that_ignores_the_interrupt(fake):
     start.run("deaf", timeout=20)
     stopped = stop.run(timeout=1)
     assert (stopped.was_running, stopped.forced) == (True, True)
-    assert status.run().state == "stopped"
+    # Killing the session does not wait for the server to exit, and with no session
+    # status asks the port, which the dying server can still answer for a moment.
+    assert _until(lambda: status.run().state == "stopped")
 
 
 def test_interrupt_reaches_a_program_run_under_a_shell(fake, tmp_path):
@@ -92,13 +101,6 @@ def test_interrupt_reaches_a_program_run_under_a_shell(fake, tmp_path):
         time.sleep(0.05)
     assert interrupted.exists()
     assert not session.exists()
-
-
-def _until(condition, seconds: float = 10) -> bool:
-    began = time.monotonic()
-    while not condition() and time.monotonic() - began < seconds:
-        time.sleep(0.05)
-    return condition()
 
 
 def test_interrupt_leaves_a_pane_alone_once_its_program_exited(fake, tmp_path):
