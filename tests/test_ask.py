@@ -1,0 +1,162 @@
+"""Handing a harness one task, headless: ask, result, jobs, cancel."""
+
+from __future__ import annotations
+
+import json
+import shutil
+import time
+
+import pytest
+from typer.testing import CliRunner
+
+from llmctl.cli import app
+from llmctl.commands import harness, start, status
+from llmctl.core import jobs
+from llmctl.core.models import AskResult, LlmctlError
+
+pytestmark = pytest.mark.skipif(shutil.which("tmux") is None, reason="tmux is not installed")
+runner = CliRunner()
+
+
+@pytest.fixture
+def served(fake, tmp_path, monkeypatch):
+    """A running (stand-in) server, with the test in a project directory."""
+    start.run("good", timeout=20)
+    project = tmp_path / "project"
+    project.mkdir()
+    monkeypatch.chdir(project)
+    return project
+
+
+def test_ask_runs_the_task_and_returns_its_answer(served, fake):
+    result = harness.ask("agent", "write the tests")
+    assert isinstance(result, AskResult)
+    assert (result.state, result.ok, result.exit_code) == ("done", True, 0)
+    prompt, kind, approval, worktree, url, cwd = result.answer.split("|")
+    assert (prompt, kind, worktree) == ("write the tests", "new", "")
+    assert approval == "auto-edit"  # the default: edits allowed, shell commands not
+    assert url == f"http://127.0.0.1:{fake}/v1"
+    assert cwd == str(served)
+    assert (result.turns, result.seconds) == (2, 1.5)
+    assert (result.input_tokens, result.output_tokens) == (9000, 40)
+    assert result.session_id and result.output_path.exists()
+    assert harness.result(result.job) == result  # readable again later
+
+
+def test_resume_by_job_id_continues_the_conversation_where_it_ran(served, tmp_path, monkeypatch):
+    first = harness.ask("agent", "start")
+    monkeypatch.chdir(tmp_path)  # resuming from somewhere else
+    second = harness.ask("agent", "follow up", resume=first.job)
+    prompt, kind, *_, cwd = second.answer.split("|")
+    assert (prompt, kind) == ("follow up", "resumed")
+    assert second.session_id == first.session_id
+    assert cwd == str(served)  # it went back to the first job's directory
+
+    by_session = harness.ask("agent", "again", resume=first.session_id)
+    assert by_session.session_id == first.session_id
+    assert by_session.cwd == str(tmp_path)  # a bare session id runs where you are
+
+
+def test_approval_and_worktree_are_passed_through(served):
+    result = harness.ask("agent", "plan it", approval="plan", worktree="feature-x")
+    _, _, approval, worktree, *_ = result.answer.split("|")
+    assert (approval, worktree) == ("plan", "feature-x")
+    assert (result.approval, result.worktree) == ("plan", "feature-x")
+    with pytest.raises(LlmctlError, match="no approval mode 'everything'"):
+        harness.ask("agent", "x", approval="everything")
+
+
+def test_a_failed_task_says_why(served):
+    crashed = harness.ask("agent", "CRASH please")
+    assert (crashed.state, crashed.ok, crashed.exit_code) == ("failed", False, 3)
+    assert "model server went away" in crashed.detail
+
+    errored = harness.ask("agent", "ERROR in the harness")
+    assert (errored.state, errored.ok) == ("failed", False)
+
+    denied = harness.ask("agent", "DENY this")
+    assert denied.ok and denied.denials == ["run_shell_command"]
+
+
+def test_ask_refuses_what_it_cannot_do(served, fake):
+    with pytest.raises(LlmctlError, match="unknown harness"):
+        harness.ask("nope", "x")
+    with pytest.raises(LlmctlError, match="no headless mode"):
+        harness.ask("chatonly", "x")
+    with pytest.raises(LlmctlError, match="prompt is empty"):
+        harness.ask("agent", "  ")
+    with pytest.raises(LlmctlError, match="unknown job"):
+        harness.result("zzzzzz")
+    assert harness.job_list().jobs == []  # nothing above got as far as running
+
+
+def test_ask_needs_a_running_server(fake):
+    with pytest.raises(LlmctlError, match="no server is running"):
+        harness.ask("agent", "x")
+
+
+def test_detached_task_runs_in_tmux_and_can_be_read_later(served):
+    started = harness.ask("agent", "write the docs", detach=True)
+    assert started.job
+    finished = harness.result(started.job, wait=True, timeout=20)
+    assert (finished.state, finished.ok) == ("done", True)
+    assert finished.answer.startswith("write the docs|new|auto-edit")
+    assert finished.cwd == str(served)
+
+
+def test_detached_task_reports_progress_and_can_be_cancelled(served):
+    started = harness.ask("agent", "SLOW task", detach=True)
+    for _ in range(50):
+        current = harness.result(started.job)
+        if current.detail and "thinking" in current.detail:
+            break
+        time.sleep(0.1)
+    assert current.state == "running"
+    assert current.tmux_session and "thinking" in current.detail
+
+    cancelled = harness.cancel(started.job)
+    assert cancelled.state == "lost"  # killed before it could report an exit code
+    assert status.run().state == "running"  # the model server is untouched
+
+
+def test_jobs_lists_newest_first(served):
+    first = harness.ask("agent", "one")
+    second = harness.ask("agent", "two")
+    listed = harness.job_list()
+    assert [j.job for j in listed.jobs] == [second.job, first.job]
+    assert harness.job_list(limit=1).jobs[0].job == second.job
+
+
+def test_cli_ask_result_jobs(served):
+    out = runner.invoke(app, ["harness", "ask", "agent", "do it", "--approval", "yolo", "--json"])
+    assert out.exit_code == 0, out.output
+    asked = json.loads(out.stdout)
+    assert asked["state"] == "done" and "|yolo|" in asked["answer"]
+
+    out = runner.invoke(app, ["harness", "result", asked["job"], "--json"])
+    assert json.loads(out.stdout) == asked
+
+    out = runner.invoke(app, ["harness", "ask", "agent", "CRASH"])
+    assert out.exit_code == 1
+    assert "failed" in out.stdout and "model server went away" in out.stdout
+
+    out = runner.invoke(app, ["harness", "jobs"])
+    assert out.exit_code == 0 and asked["job"] in out.stdout
+
+
+def test_plain_text_harness_output_is_still_an_answer(served, tmp_path):
+    folder = jobs.jobs_dir() / "abc123"
+    folder.mkdir(parents=True)
+    job = jobs.Job(
+        id="abc123",
+        harness="plain",
+        prompt="hi",
+        cwd=str(served),
+        command=["x"],
+        started_at="2026-12-03T00:00:00Z",
+    )
+    (folder / "job.json").write_text(job.model_dump_json())
+    (folder / "out.jsonl").write_text("Just some text.\nSecond line.\n")
+    (folder / "exit").write_text("0\n")
+    result = harness.result("abc123")
+    assert (result.state, result.answer) == ("done", "Just some text.\nSecond line.")

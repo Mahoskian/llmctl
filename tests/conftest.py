@@ -1,0 +1,233 @@
+"""Fixtures: an isolated config and a stand-in llama-server.
+
+The stand-in is a real process that tmux launches, so the lifecycle tests
+exercise the same path as production: session, log file, health checks.
+"""
+
+from __future__ import annotations
+
+import os
+import socket
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+SAMPLE_CONFIG = """\
+# A config with a few models, as a user's might look.
+
+server = "~/llama.cpp/build/bin/llama-server"
+host = "127.0.0.1"
+port = 8080
+
+# Name of the tmux session the server runs in.
+session = "llmctl"
+
+# VRAM (MiB) llama-server leaves free when it decides how much of a model goes
+# on the GPU. Too little and a long prompt can crash the server mid-run.
+headroom = 1024
+
+[models.inkling]
+file = "~/models/Inkling-2-Mini-GGUF/Inkling-2-Mini-Q6_K.gguf"
+mmproj = "~/models/Inkling-2-Mini-GGUF/mmproj-Inkling-2-Mini-BF16.gguf"
+ctx = 131072
+# --no-op-offload: without it this model reserves ~13 GB of VRAM as scratch space.
+args = ["--no-op-offload", "--temp", "1.0"]
+
+[models.qwen]
+file = "~/models/Qwen3.8-27B-GGUF/Qwen3.8-27B-Q6_K.gguf"
+mmproj = "~/models/Qwen3.8-27B-GGUF/mmproj-Qwen3.8-27B-BF16.gguf"
+ctx = 65536
+# 8-bit context cache: about half the VRAM, so more layers fit on the GPU.
+args = ["-ctk", "q8_0", "-ctv", "q8_0"]
+
+[models.qwen-q4]
+file = "~/models/Qwen3.8-27B-GGUF/Qwen3.8-27B-Q4_K_M.gguf"
+mmproj = "~/models/Qwen3.8-27B-GGUF/mmproj-Qwen3.8-27B-BF16.gguf"
+ctx = 65536
+args = ["-ctk", "q8_0", "-ctv", "q8_0"]
+"""
+
+FAKE_SERVER = '''#!{python}
+"""Pretends to be llama-server: answers /health and /props, or crashes on --crash."""
+import json, sys
+from http.server import BaseHTTPRequestHandler, HTTPServer
+
+args = sys.argv[1:]
+value = lambda flag: args[args.index(flag) + 1]
+log = open(value("--log-file"), "a")
+if "--crash" in args:
+    log.write("loading model\\nCUDA error: out of memory\\n")
+    log.close()
+    sys.exit(1)
+log.write("I load_tensors: offloaded 10/20 layers to GPU\\n")
+log.write("\\x1b[32mI \\x1b[0mserver is listening\\n")
+log.flush()
+
+
+class Handler(BaseHTTPRequestHandler):
+    def do_GET(self):
+        if self.path == "/health":
+            body = {{"status": "ok"}}
+        elif self.path == "/v1/models":
+            body = {{"data": [{{"id": "fake-model"}}]}}
+        else:
+            body = {{
+                "model_path": value("-m"),
+                "default_generation_settings": {{"n_ctx": int(value("-c"))}},
+            }}
+        data = json.dumps(body).encode()
+        self.send_response(200)
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+    def do_POST(self):
+        request = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        if "tools" in request and "--no-tools" not in args:
+            arguments = json.dumps({{"path": "/etc/hostname"}})
+            call = {{"function": {{"name": "read_file", "arguments": arguments}}}}
+            message = {{"role": "assistant", "content": None, "tool_calls": [call]}}
+        else:
+            message = {{"role": "assistant", "content": "I cannot do that."}}
+        body = {{
+            "choices": [{{"message": message}}],
+            "timings": {{
+                "predicted_n": 10,
+                "predicted_per_second": 20.04,
+                "prompt_n": 6000,
+                "prompt_per_second": 300.4,
+            }},
+        }}
+        data = json.dumps(body).encode()
+        self.send_response(200)
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+    def log_message(self, *_):
+        pass
+
+
+try:
+    HTTPServer((value("--host"), int(value("--port"))), Handler).serve_forever()
+except KeyboardInterrupt:
+    pass
+'''
+
+
+FAKE_HARNESS = '''#!{python}
+"""Pretends to be a headless agent harness: prints stream-json events."""
+import json, os, sys, time
+
+args = sys.argv[1:]
+prompt = args[-1]
+value = lambda flag: args[args.index(flag) + 1] if flag in args else None
+session = value("--session-id") or value("--resume")
+emit = lambda event: print(json.dumps(event), flush=True)
+say = lambda text: emit(
+    {{"type": "assistant", "message": {{"content": [{{"type": "text", "text": text}}]}}}}
+)
+
+emit({{"type": "system", "subtype": "init", "session_id": session}})
+if "SLOW" in prompt:
+    say("thinking")
+    time.sleep(30)
+if "CRASH" in prompt:
+    print("model server went away", file=sys.stderr)
+    sys.exit(3)
+say("working")
+answer = "|".join([
+    prompt,
+    "resumed" if value("--resume") else "new",
+    value("--approval-mode") or "",
+    value("--worktree") or "",
+    os.environ.get("OPENAI_BASE_URL", ""),
+    os.getcwd(),
+])
+emit({{
+    "type": "result",
+    "subtype": "success",
+    "is_error": "ERROR" in prompt,
+    "session_id": session,
+    "result": answer,
+    "num_turns": 2,
+    "duration_ms": 1500,
+    "usage": {{"input_tokens": 9000, "output_tokens": 40}},
+    "permission_denials": [{{"tool_name": "run_shell_command"}}] if "DENY" in prompt else [],
+}})
+'''
+
+
+def _free_port() -> int:
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        return sock.getsockname()[1]
+
+
+@pytest.fixture(autouse=True)
+def isolated_dirs(tmp_path, monkeypatch):
+    """Each test gets its own config and state, never the real ones."""
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "config"))
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
+    monkeypatch.delenv("LLMCTL_SERVER", raising=False)
+    cfg_dir = tmp_path / "config" / "llmctl"
+    cfg_dir.mkdir(parents=True)
+    (cfg_dir / "config.toml").write_text(SAMPLE_CONFIG)
+
+
+@pytest.fixture
+def fake(tmp_path: Path, request):
+    """A config whose server is the stand-in, in its own tmux session."""
+    binary = tmp_path / "fake-llama-server"
+    binary.write_text(FAKE_SERVER.format(python=sys.executable))
+    binary.chmod(0o755)
+    agent = tmp_path / "fake-agent"
+    agent.write_text(FAKE_HARNESS.format(python=sys.executable))
+    agent.chmod(0o755)
+    model = tmp_path / "model.gguf"
+    model.write_text("not a real model")
+    session = f"llmctl-test-{os.getpid()}-{abs(hash(request.node.name)) % 10**6}"
+    port = _free_port()
+
+    cfg_dir = tmp_path / "config" / "llmctl"
+    (cfg_dir / "config.toml").write_text(
+        f"""
+server = "{binary}"
+port = {port}
+session = "{session}"
+
+[models.good]
+file = "{model}"
+ctx = 4096
+
+[models.broken]
+file = "{model}"
+args = ["--crash"]
+
+[models.mute]
+file = "{model}"
+args = ["--no-tools"]
+
+[harnesses.agent]
+command = ["{agent}", "--url", "{{url}}"]
+ask = ["--approval-mode", "{{approval}}"]
+new_session = ["--session-id", "{{session}}"]
+resume = ["--resume", "{{session}}"]
+worktree = ["--worktree", "{{worktree}}"]
+approvals = ["plan", "auto-edit", "yolo"]
+
+[harnesses.chatonly]
+command = ["{agent}"]
+"""
+    )
+    yield port
+    # A test may have pointed $TMUX elsewhere; always talk to the real server.
+    env = {key: value for key, value in os.environ.items() if key != "TMUX"}
+    listed = subprocess.run(
+        ["tmux", "list-sessions", "-F", "#{session_name}"], capture_output=True, text=True, env=env
+    )
+    for name in listed.stdout.split():
+        if name.startswith(session):  # the server's session and any harness sessions
+            subprocess.run(["tmux", "kill-session", "-t", f"={name}"], capture_output=True, env=env)

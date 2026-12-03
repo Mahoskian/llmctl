@@ -1,0 +1,106 @@
+"""Start, watch and stop a (stand-in) server through tmux."""
+
+from __future__ import annotations
+
+import json
+import shutil
+
+import pytest
+from typer.testing import CliRunner
+
+from llmctl.cli import app
+from llmctl.commands import attach, logs, restart, start, status, stop
+from llmctl.core.models import LlmctlError, StartResult
+
+pytestmark = pytest.mark.skipif(shutil.which("tmux") is None, reason="tmux is not installed")
+runner = CliRunner()
+
+
+def test_start_status_stop(fake):
+    assert status.run().state == "stopped"
+
+    started = start.run("good", timeout=20)
+    assert isinstance(started, StartResult)
+    assert started.state == "running"
+    assert started.load_seconds is not None
+
+    current = status.run()
+    assert (current.state, current.managed, current.model, current.ctx) == (
+        "running",
+        True,
+        "good",
+        4096,
+    )
+    assert current.url.endswith(str(fake))
+    # Colour codes in the log file are stripped on the way out.
+    assert "I server is listening" in logs.run().lines
+
+    stopped = stop.run(timeout=10)
+    assert (stopped.was_running, stopped.forced, stopped.model) == (True, False, "good")
+    assert status.run().state == "stopped"
+    assert stop.run().was_running is False
+
+
+def test_start_refuses_when_already_running(fake):
+    start.run("good", timeout=20)
+    with pytest.raises(LlmctlError, match="already running"):
+        start.run("good", timeout=20)
+
+
+def test_failed_start_reports_the_log(fake):
+    result = start.run("broken", timeout=20)
+    assert result.state == "failed"
+    assert "CUDA error: out of memory" in result.log_tail
+    assert status.run().state == "stopped"
+    # The log outlives the session.
+    assert "CUDA error: out of memory" in logs.run().lines
+
+
+def test_no_wait_returns_immediately_as_loading(fake):
+    assert start.run("good", wait=False).state == "loading"
+
+
+def test_restart_reuses_the_settings(fake):
+    start.run("good", ctx=2048, timeout=20)
+    again = restart.run(timeout=20)
+    assert again.state == "running"
+    assert again.plan.ctx == 2048
+    assert status.run().ctx == 2048
+
+
+def test_restart_and_attach_need_a_server(fake):
+    with pytest.raises(LlmctlError, match="nothing to restart"):
+        restart.run()
+    with pytest.raises(LlmctlError, match="no server is running"):
+        attach.run()
+
+
+def test_start_checks_files_exist(fake, tmp_path):
+    (tmp_path / "model.gguf").unlink()
+    with pytest.raises(LlmctlError, match="model file not found"):
+        start.run("good")
+
+
+def test_cli_lifecycle_json(fake):
+    out = runner.invoke(app, ["start", "good", "--timeout", "20", "--json"])
+    assert out.exit_code == 0
+    assert json.loads(out.stdout)["state"] == "running"
+
+    out = runner.invoke(app, ["status", "--json"])
+    assert out.exit_code == 0
+    assert json.loads(out.stdout)["model"] == "good"
+
+    out = runner.invoke(app, ["stop", "--json"])
+    assert out.exit_code == 0
+    assert json.loads(out.stdout) == {"was_running": True, "forced": False, "model": "good"}
+
+    out = runner.invoke(app, ["status", "--json"])
+    assert out.exit_code == 1
+    assert json.loads(out.stdout)["state"] == "stopped"
+
+
+def test_cli_failed_start_exits_nonzero(fake):
+    out = runner.invoke(app, ["start", "broken", "--timeout", "20"])
+    assert out.exit_code == 1
+    assert "failed to start" in out.stdout
+    assert "out of memory" in out.stdout
