@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import json
+import os
 import shlex
 import shutil
+import signal
 import subprocess
 import sys
 import time
@@ -83,12 +85,58 @@ def test_interrupt_reaches_a_program_run_under_a_shell(fake, tmp_path):
     began = time.monotonic()
     while not ready.exists() and time.monotonic() - began < 10:
         time.sleep(0.05)
+    assert ready.exists()
 
     assert session.interrupt()
     while session.exists() and time.monotonic() - began < 10:
         time.sleep(0.05)
     assert interrupted.exists()
     assert not session.exists()
+
+
+def _until(condition, seconds: float = 10) -> bool:
+    began = time.monotonic()
+    while not condition() and time.monotonic() - began < seconds:
+        time.sleep(0.05)
+    return condition()
+
+
+def test_interrupt_leaves_a_pane_alone_once_its_program_exited(fake, tmp_path):
+    # Under remain-on-exit the dead pane keeps its pid, which may name another process's
+    # group by now. Here a child the program left behind keeps that group alive.
+    ready, go, child = tmp_path / "ready", tmp_path / "go", tmp_path / "child"
+    orphan = (
+        "import os, signal, time\n"
+        "signal.signal(signal.SIGHUP, signal.SIG_IGN)\n"
+        "signal.signal(signal.SIGINT, signal.SIG_IGN)\n"
+        f"open({str(child)!r}, 'w').write(str(os.getpid()))\n"
+        "time.sleep(30)\n"
+    )
+    program = (
+        "import pathlib, subprocess, sys, time\n"
+        f"pathlib.Path({str(ready)!r}).touch()\n"
+        f"while not pathlib.Path({str(go)!r}).exists():\n"
+        "    time.sleep(0.05)\n"
+        f"subprocess.Popen([sys.executable, '-c', {orphan!r}])\n"
+        f"while not pathlib.Path({str(child)!r}).exists():\n"
+        "    time.sleep(0.05)\n"
+    )
+    session = TmuxSession(name=f"{config.load().session}-dead")
+    session.create([sys.executable, "-c", program])
+    window = f"={session.name}:{WINDOW}"
+    assert _until(ready.exists)
+    subprocess.run(["tmux", "set-option", "-w", "-t", window, "remain-on-exit", "on"], check=True)
+    go.touch()
+    dead = ["tmux", "display-message", "-p", "-t", window, "#{pane_dead}"]
+    try:
+        assert _until(lambda: child.exists() and child.read_text() != "")
+        assert _until(
+            lambda: subprocess.run(dead, capture_output=True, text=True).stdout.strip() == "1"
+        )
+        assert session.interrupt() is False
+    finally:
+        if child.exists() and child.read_text():
+            os.kill(int(child.read_text()), signal.SIGKILL)
 
 
 def test_start_refuses_when_already_running(fake):
