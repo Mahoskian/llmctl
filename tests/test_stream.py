@@ -341,13 +341,26 @@ def _processes_naming(*texts: str) -> list[str]:
     return found
 
 
-def _ticking(gate: Path, *options: str) -> tuple[subprocess.Popen, str]:
-    """llmctl streaming the ticker's task, once it is running; and the task's job id."""
-    _add_harness("ticker", TICKER, "stream-json")
+def _ticking(
+    gate: Path, *options: str, script: str = TICKER, hangup=signal.SIG_DFL
+) -> tuple[subprocess.Popen, str]:
+    """llmctl streaming the ticker's task, once it is running; and the task's job id.
+
+    llmctl starts with Ctrl-C and SIGTERM as a shell leaves them, and a hangup as
+    `hangup` has it, whatever this test run inherited.
+    """
+
+    def dispositions() -> None:
+        signal.signal(signal.SIGINT, signal.SIG_DFL)
+        signal.signal(signal.SIGTERM, signal.SIG_DFL)
+        signal.signal(signal.SIGHUP, hangup)
+
+    _add_harness("ticker", script, "stream-json")
     llmctl = subprocess.Popen(
         [*LLMCTL, "harness", "ask", "ticker", str(gate), "--stream", *options],
         stdout=subprocess.PIPE,
         stderr=subprocess.DEVNULL,
+        preexec_fn=dispositions,
     )
     job = json.loads(llmctl.stdout.readline())["job"]
     assert json.loads(llmctl.stdout.readline())["event"] == {"type": "tick"}
@@ -365,12 +378,23 @@ def _close_the_reader(llmctl: subprocess.Popen) -> None:
         _close_the_reader,
         lambda llmctl: llmctl.send_signal(signal.SIGINT),
         lambda llmctl: llmctl.send_signal(signal.SIGHUP),  # its terminal closed
+        lambda llmctl: llmctl.send_signal(signal.SIGTERM),  # `kill`, `timeout`
     ],
-    ids=["reader-gone", "interrupt", "hangup"],
+    ids=["reader-gone", "interrupt", "hangup", "terminate"],
 )
 def test_a_foreground_run_that_is_ended_stops_the_task_and_all_it_started(served, tmp_path, end):
-    gate = tmp_path / "never"
-    llmctl, job = _ticking(gate)
+    _ended_and_gone(tmp_path / "never", TICKER, end)
+
+
+@pytest.mark.skipif(not Path("/proc/self/cmdline").exists(), reason="needs /proc")
+def test_a_stopped_task_that_ignores_sigterm_is_killed(served, tmp_path):
+    stubborn = "trap '' TERM; " + TICKER  # and so are the children it starts
+    _ended_and_gone(tmp_path / "never", stubborn, lambda llmctl: llmctl.send_signal(signal.SIGINT))
+
+
+def _ended_and_gone(gate: Path, script: str, end) -> None:
+    """Ends the streamed foreground run of `script` with `end`; checks nothing of it is left."""
+    llmctl, job = _ticking(gate, script=script)
     try:
         end(llmctl)
         assert llmctl.wait(timeout=20) != 0
@@ -382,6 +406,84 @@ def test_a_foreground_run_that_is_ended_stops_the_task_and_all_it_started(served
         gate.touch()  # ends whatever a failure left running
         if llmctl.poll() is None:
             llmctl.kill()
+
+
+def test_a_streamed_run_under_nohup_goes_on_after_a_hangup(served, tmp_path):
+    gate = tmp_path / "go"
+    llmctl, job = _ticking(gate, hangup=signal.SIG_IGN)
+    try:
+        llmctl.send_signal(signal.SIGHUP)
+        time.sleep(0.5)
+        assert llmctl.poll() is None
+    finally:
+        gate.touch()
+    assert json.loads(llmctl.stdout.readlines()[-1])["result"]["answer"] == "ok"
+    assert llmctl.wait(timeout=20) == 0
+    assert harness.result(job).state == "done"
+
+
+# Prints its process group, its session and what its standard input is.
+WHERE = (
+    f"{sys.executable} -c 'import os; s = os.fstat(0); "
+    "print(os.getpgid(0), os.getsid(0), s.st_dev, s.st_ino)'"
+)
+
+
+def _recording_signal_handlers(monkeypatch) -> list[signal.Signals]:
+    """The signals a handler is set for from now on, by anyone."""
+    handled = []
+    original = signal.signal
+
+    def recording(signum, handler):
+        handled.append(signal.Signals(signum))
+        return original(signum, handler)
+
+    monkeypatch.setattr(signal, "signal", recording)
+    return handled
+
+
+def test_a_plain_foreground_run_is_an_ordinary_child_process(served, monkeypatch):
+    # Ctrl-C, Ctrl-Z, a hangup, `nohup`, `timeout`, `kill %1` and a prompt on the
+    # terminal then reach the harness as they reach llmctl.
+    _add_harness("where", WHERE, "text")
+    handled = _recording_signal_handlers(monkeypatch)
+    out = harness.ask("where", "go")
+    ours = os.fstat(0)
+    assert out.answer == f"{os.getpgid(0)} {os.getsid(0)} {ours.st_dev} {ours.st_ino}"
+    assert handled == []
+
+
+def test_a_streamed_run_has_a_session_of_its_own_and_puts_the_handlers_back(served, monkeypatch):
+    _add_harness("where", WHERE, "text")
+
+    def reload(signum, frame):  # as a program that reloads its settings on a hangup
+        pass
+
+    # Known handlers, so that one an earlier run left behind is not taken for them.
+    set_handler = signal.signal
+    inherited = set_handler(signal.SIGHUP, reload), set_handler(signal.SIGTERM, signal.SIG_DFL)
+    try:
+        handled = _recording_signal_handlers(monkeypatch)
+        out = harness.ask("where", "go", on_event=lambda event: None)
+        after = signal.getsignal(signal.SIGHUP), signal.getsignal(signal.SIGTERM)
+    finally:
+        for signum, handler in zip((signal.SIGHUP, signal.SIGTERM), inherited, strict=True):
+            set_handler(signum, signal.SIG_DFL if handler is None else handler)
+    group, session = map(int, out.answer.split()[:2])
+    assert session != os.getsid(0)
+    assert group == session  # the wrapper leads both, so stopping its group stops it all
+    assert sorted(set(handled)) == [signal.SIGHUP, signal.SIGTERM]
+    assert after == (reload, signal.SIG_DFL)
+
+
+def test_stopping_a_run_ends_when_only_processes_it_may_not_signal_are_left(monkeypatch):
+    def refused(pgid, signum):
+        raise PermissionError(1, "Operation not permitted")
+
+    monkeypatch.setattr(jobs.os, "killpg", refused)
+    process = subprocess.Popen(["true"])
+    process.wait()
+    jobs._stop(process)  # with no error
 
 
 def test_a_detached_task_runs_on_when_its_stream_is_not_read(served, tmp_path):

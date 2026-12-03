@@ -103,10 +103,12 @@ output as it is written (as the harness printed it, or
 once the task is over. A failure ends the stream with the error document on one
 line. `--follow` starts from the first event, so it can be run at any time. If
 the reader of `ask --stream` goes away (`| head -n 1`), the task is stopped with
-all it started, as Ctrl-C stops it; with `--detach`, `--stream` starts the task
-in tmux and follows it, and stopping the stream leaves the task running. The
-schema document lists these under `streams`: each command's option and the
-schema of a line.
+all it started, as Ctrl-C, `kill` or a closed terminal (unless under `nohup`)
+stops it; with `--detach`, `--stream` starts the task in tmux and follows it,
+and stopping the stream leaves the task running. A task streamed in the
+foreground has no terminal: a program in it that prompts there (ssh, sudo)
+fails at once instead of waiting. The schema document lists these under
+`streams`: each command's option and the schema of a line.
 
 ## Configuration
 

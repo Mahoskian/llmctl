@@ -222,9 +222,9 @@ def run(
 
     With `on_event`, each event of its output is passed to it as it is written,
     and the job, detached or not, is followed until it is over; `on_job` is given
-    its id first. A foreground run that fails or is interrupted on the way (its
-    reader gone, Ctrl-C) stops the harness and everything it started; a detached
-    one keeps running.
+    its id first. A streamed foreground run that ends early (its reader gone, Ctrl-C,
+    SIGTERM, a hangup) stops the harness and everything it started; a detached one
+    keeps running. Without `on_event`, a foreground run is an ordinary child process.
     """
     if not Path(job.cwd).is_dir():
         raise LlmctlError(f"directory not found: {job.cwd}", code=ErrorCode.FILE_NOT_FOUND)
@@ -252,30 +252,48 @@ def run(
             # harness sends its stderr to err.log instead, so it does not hold
             # the lock; a process it leaves behind still holding its output does
             # keep tee, and so the job, running until that process exits.
-            # In a process group of its own, so that stopping the run reaches all
-            # of it; a terminal's input is not given to it, as a read from it
-            # outside the terminal's foreground group would stop it.
-            process = subprocess.Popen(
-                wrapped,
-                cwd=job.cwd,
-                env={**os.environ, **env},
-                stdin=subprocess.DEVNULL if os.isatty(0) else None,
-                stdout=subprocess.DEVNULL,
-                stderr=lock,
-                process_group=0,
-            )
-        # Closing this copy of the lock leaves it held: the wrapper has its own.
-        with process:
-            try:
-                with _hangup_ends_the_run():
-                    if on_event is not None:
-                        # Over, so the wrapper has exited too.
-                        return follow(job.id, on_event, on_job=on_job)
-                    process.wait()
-            except BaseException:
-                _stop(process)
-                raise
+            options: dict[str, Any] = {
+                "cwd": job.cwd,
+                "env": {**os.environ, **env},
+                "stdout": subprocess.DEVNULL,
+                "stderr": lock,
+            }
+            if on_event is None:
+                # As any command run from a shell: Ctrl-C, a hangup, job control,
+                # `timeout` and the terminal reach the harness as they reach llmctl.
+                subprocess.run(wrapped, check=False, **options)
+            else:
+                # In a session of its own, so that stopping the run reaches all of it
+                # and no read of the terminal can stop it: with no terminal, a prompt
+                # fails at once. A terminal's input is not given to it either.
+                process = subprocess.Popen(
+                    wrapped,
+                    stdin=subprocess.DEVNULL if os.isatty(0) else None,
+                    start_new_session=True,
+                    **options,
+                )
+        if on_event is not None:
+            # Closing this copy of the lock left it held: the wrapper has its own.
+            return _follow_to_the_end(process, job.id, on_event, on_job)
     return result(job.id) if on_event is None else follow(job.id, on_event, on_job=on_job)
+
+
+def _follow_to_the_end(
+    process: subprocess.Popen[bytes],
+    job_id: str,
+    on_event: Callable[[dict[str, Any]], None],
+    on_job: Callable[[str], None] | None,
+) -> AskResult:
+    """Follow the streamed foreground run `process` of `job_id` until it is over; if
+    following ends early (its reader gone, an interrupt, SIGTERM, a hangup, any error),
+    stop the run with all it started, which frees its lock, and let the error go on."""
+    with process:
+        try:
+            with _signals_end_the_run():
+                return follow(job_id, on_event, on_job=on_job)  # over: the wrapper has exited
+        except BaseException:
+            _stop(process)
+            raise
 
 
 def _stop(process: subprocess.Popen[bytes]) -> None:
@@ -290,24 +308,32 @@ def _stop(process: subprocess.Popen[bytes]) -> None:
                 time.sleep(0.02)
         except ProcessLookupError:
             return  # none of the group is left
+        except PermissionError:
+            return  # only processes this user may not signal are left, a sudo say
 
 
 @contextlib.contextmanager
-def _hangup_ends_the_run() -> Iterator[None]:
-    """While it lasts, a hangup (the terminal closed) ends the program as an interrupt
-    does, so the run is stopped: in a group of its own, the run no longer gets the
-    terminal's hangup itself. Only the main thread can set a signal handler."""
+def _signals_end_the_run() -> Iterator[None]:
+    """While it lasts, SIGTERM and a hangup (the terminal closed) end the program as an
+    interrupt does, so the run is stopped: in a session of its own, it gets neither
+    itself. One already ignored (nohup) stays ignored, and the handlers found are put
+    back after. Only the main thread can set a signal handler."""
     if threading.current_thread() is not threading.main_thread():
         yield
         return
-    previous = signal.signal(signal.SIGHUP, _hung_up)
+    previous = {
+        signum: signal.signal(signum, _ended_by)
+        for signum in (signal.SIGTERM, signal.SIGHUP)
+        if signal.getsignal(signum) is not signal.SIG_IGN
+    }
     try:
         yield
     finally:
-        signal.signal(signal.SIGHUP, signal.SIG_DFL if previous is None else previous)
+        for signum, handler in previous.items():
+            signal.signal(signum, signal.SIG_DFL if handler is None else handler)
 
 
-def _hung_up(signum: int, frame: object) -> None:
+def _ended_by(signum: int, frame: object) -> None:
     raise SystemExit(128 + signum)
 
 
