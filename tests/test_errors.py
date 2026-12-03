@@ -194,6 +194,16 @@ def test_a_corrupt_bench_history_line_is_skipped_not_a_bad_config(monkeypatch, c
     assert capsys.readouterr().err == ""
 
 
+def test_harness_prune_on_a_first_run_creates_the_config(monkeypatch, capsys):
+    config.config_path().unlink()
+    monkeypatch.setattr("sys.argv", ["llmctl", "harness", "prune"])
+    with pytest.raises(SystemExit) as exit_info:
+        cli.main()
+    assert exit_info.value.code == 0
+    assert capsys.readouterr().err == ""
+    assert config.config_path().exists()
+
+
 @needs_tmux
 def test_a_start_that_loses_the_race_reports_already_running(fake, monkeypatch, capsys):
     real_create = TmuxSession.create

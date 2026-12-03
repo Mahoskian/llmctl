@@ -165,8 +165,8 @@ def remove(name: str) -> HarnessChange:
 
 def prune() -> HarnessChange:
     """Remove config-defined harnesses whose program is not installed."""
-    in_file = defined_in_file()
-    gone = [h.name for h in listing().harnesses if h.name in in_file and not h.installed]
+    # listing() loads the config first, so a first run creates it rather than failing to read it.
+    gone = [h.name for h in listing().harnesses if not h.builtin and not h.installed]
     for name in gone:
         remove(name)
     return HarnessChange(names=gone, config_path=config.config_path())
