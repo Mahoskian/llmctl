@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from ..core import config
 from ..core.controller import Controller
+from ..core.errors import ErrorCode
 from ..core.models import LlmctlError
 
 
@@ -11,7 +12,11 @@ def run() -> None:
     """Hand the terminal to the tmux session. Does not return on success."""
     controller = Controller(config.load())
     if not controller.session.exists():
-        raise LlmctlError("no server is running; 'llmctl logs' shows the last run's output")
+        raise LlmctlError(
+            "no server is running",
+            code=ErrorCode.NOT_RUNNING,
+            hint="'llmctl logs' shows the last run's output",
+        )
     controller.session.attach()
 
 

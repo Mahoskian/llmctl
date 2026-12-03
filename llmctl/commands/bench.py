@@ -6,6 +6,7 @@ import typer
 
 from ..core import bench, config, gpu, server, toolcheck
 from ..core.controller import START_TIMEOUT, Controller
+from ..core.errors import ErrorCode
 from ..core.models import BenchHistory, BenchResult, LlmctlError, ToolCheck
 from ..ui import views
 from ..ui.console import emit
@@ -33,7 +34,9 @@ def run(
     model = cfg.models.get(name)
     if model is None:
         known = ", ".join(cfg.models) or "none"
-        raise LlmctlError(f"unknown model '{name}' (known: {known})")
+        raise LlmctlError(
+            f"unknown model '{name}' (known: {known})", code=ErrorCode.MODEL_NOT_FOUND
+        )
     controller = Controller(cfg)
     record = controller.record() if controller.session.exists() else None
 
@@ -41,11 +44,17 @@ def run(
     if record is not None:
         if record.plan.model != name:
             raise LlmctlError(
-                f"'{record.plan.model}' is running; stop it first or benchmark that model"
+                f"'{record.plan.model}' is running",
+                code=ErrorCode.MODEL_RUNNING,
+                hint="stop it first or benchmark that model",
             )
         plan = record.plan
         if server.probe(plan.url) is None:
-            raise LlmctlError(f"'{name}' is still loading; try again once it is running")
+            raise LlmctlError(
+                f"'{name}' is still loading",
+                code=ErrorCode.STILL_LOADING,
+                hint="try again once it is running",
+            )
         result = bench.new_result(name, str(plan.file), plan.ctx)
     else:
         # Trace-level logging is what makes the server report its GPU layer split.
@@ -56,7 +65,9 @@ def run(
         if started.state != "running":
             tail = "; ".join(started.log_tail[-3:]) or "see 'llmctl logs'"
             controller.stop()
-            raise LlmctlError(f"'{name}' did not start ({started.state}): {tail}")
+            raise LlmctlError(
+                f"'{name}' did not start ({started.state}): {tail}", code=ErrorCode.START_FAILED
+            )
         started_here = True
         result = bench.new_result(name, str(plan.file), plan.ctx)
         result.load_seconds = started.load_seconds
@@ -89,7 +100,10 @@ def tools(*, host: str | None = None, port: int | None = None) -> ToolCheck:
     """Ask the running model for a tool call and judge whether it is well-formed."""
     status = Controller(config.load()).status(host=host, port=port)
     if status.state != "running":
-        raise LlmctlError(f"no server is answering at {status.url} (state: {status.state})")
+        raise LlmctlError(
+            f"no server is answering at {status.url} (state: {status.state})",
+            code=ErrorCode.NOT_RUNNING,
+        )
     return toolcheck.run(status.url)
 
 

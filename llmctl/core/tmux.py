@@ -19,6 +19,10 @@ class TmuxError(RuntimeError):
     pass
 
 
+class SessionExists(TmuxError):
+    """The session is already there: another start got to it first."""
+
+
 class TmuxSession(BaseModel):
     """One named tmux session. Methods are no-ops when it does not exist."""
 
@@ -32,6 +36,10 @@ class TmuxSession(BaseModel):
 
     def _run(self, *args: str) -> subprocess.CompletedProcess[str]:
         return subprocess.run(["tmux", *args], capture_output=True, text=True)
+
+    def _refuse_if_exists(self) -> None:
+        if self.exists():
+            raise SessionExists(f"a tmux session named {self.name!r} already exists")
 
     def exists(self) -> bool:
         # "=" makes tmux match the name exactly instead of by prefix.
@@ -61,10 +69,10 @@ class TmuxSession(BaseModel):
         """Start `command` detached. The session ends when the command exits."""
         if not self.available():
             raise TmuxError("tmux is not installed")
-        if self.exists():
-            raise TmuxError(f"a tmux session named {self.name!r} already exists")
+        self._refuse_if_exists()
         result = self._run("new-session", "-d", "-s", self.name, "-n", WINDOW, *command)
         if result.returncode != 0:
+            self._refuse_if_exists()  # lost a race between the check above and new-session
             raise TmuxError(result.stderr.strip() or "tmux refused to create the session")
 
     def create_interactive(
@@ -83,11 +91,14 @@ class TmuxSession(BaseModel):
         """
         if not self.available():
             raise TmuxError("tmux is not installed")
-        if self.exists():
-            raise TmuxError(f"a tmux session named {self.name!r} already exists")
+        self._refuse_if_exists()
         target = f"={self.name}"
+        result = self._run("new-session", "-d", "-s", self.name, "-n", "init", "-c", cwd)
+        if result.returncode != 0:
+            # Not ours to kill: if it exists now, another start created it.
+            self._refuse_if_exists()
+            raise TmuxError(result.stderr.strip() or "tmux new-session failed")
         steps = [
-            ["new-session", "-d", "-s", self.name, "-n", "init", "-c", cwd],
             ["set-option", "-t", f"{target}:", "history-limit", str(scrollback)],
             ["set-option", "-t", f"{target}:", "mouse", "on"],  # wheel scrolls the history
         ]

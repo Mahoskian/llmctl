@@ -6,6 +6,7 @@ import typer
 
 from ..core import config
 from ..core.controller import START_TIMEOUT, Controller
+from ..core.errors import ErrorCode
 from ..core.models import LlmctlError, StartResult
 from ..ui import views
 from ..ui.console import emit
@@ -15,7 +16,10 @@ def run(*, wait: bool = True, timeout: float = START_TIMEOUT) -> StartResult:
     controller = Controller(config.load())
     record = controller.record()
     if record is None:
-        raise LlmctlError("nothing to restart: no server was started with 'llmctl start'")
+        raise LlmctlError(
+            "nothing to restart: no server was started with 'llmctl start'",
+            code=ErrorCode.NOT_RUNNING,
+        )
     controller.stop()
     return controller.start(record.plan, wait=wait, timeout=timeout)
 

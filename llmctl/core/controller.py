@@ -18,6 +18,7 @@ from pydantic import BaseModel
 
 from . import gpu, server
 from .config import Config, state_dir
+from .errors import ErrorCode
 from .models import (
     LlmctlError,
     LogTail,
@@ -27,7 +28,7 @@ from .models import (
     StartResult,
     StopResult,
 )
-from .tmux import TmuxError, TmuxSession
+from .tmux import SessionExists, TmuxError, TmuxSession
 
 START_TIMEOUT = 600.0
 STOP_TIMEOUT = 30.0
@@ -109,17 +110,31 @@ class Controller:
 
     # ----------------------------------------------------------- start
 
+    @staticmethod
+    def _already_running() -> LlmctlError:
+        return LlmctlError(
+            "a server is already running",
+            code=ErrorCode.ALREADY_RUNNING,
+            hint="use 'llmctl restart' or 'llmctl stop'",
+        )
+
     def start(
         self, plan: ServePlan, *, wait: bool = True, timeout: float = START_TIMEOUT
     ) -> StartResult:
         """Launch `plan` detached. Refuses if anything is already up."""
-        for label, path in (("llama-server", plan.command[0]), ("model file", str(plan.file))):
+        for label, path, code in (
+            ("llama-server", plan.command[0], ErrorCode.SERVER_NOT_FOUND),
+            ("model file", str(plan.file), ErrorCode.FILE_NOT_FOUND),
+        ):
             if not os.path.exists(path):
-                raise LlmctlError(f"{label} not found: {path}")
+                raise LlmctlError(f"{label} not found: {path}", code=code)
         if self.session.exists():
-            raise LlmctlError("a server is already running. Use 'llmctl restart' or 'llmctl stop'.")
+            raise self._already_running()
         if server.probe(plan.url) is not None:
-            raise LlmctlError(f"something else is already serving on port {plan.port}")
+            raise LlmctlError(
+                f"something else is already serving on port {plan.port}",
+                code=ErrorCode.PORT_IN_USE,
+            )
 
         warnings = []
         card = gpu.info()
@@ -136,8 +151,10 @@ class Controller:
         command = [*plan.command, "--log-file", str(self.log_path)]
         try:
             self.session.create(command)
+        except SessionExists as exc:  # another start won the race since the check above
+            raise self._already_running() from exc
         except TmuxError as exc:
-            raise LlmctlError(str(exc)) from exc
+            raise LlmctlError(str(exc), code=ErrorCode.TMUX_FAILED) from exc
         self._write_record(plan)
 
         result = StartResult(

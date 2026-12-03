@@ -11,7 +11,9 @@ import shutil
 import tomllib
 from pathlib import Path
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, ValidationError
+
+from .errors import ErrorCode, LlmctlError
 
 DEFAULT_CONFIG = """\
 # llmctl configuration. Paths may use ~.
@@ -126,7 +128,10 @@ def state_dir() -> Path:
 
 def parse_raw(text: str) -> Config:
     """The config exactly as the file states it, with no built-ins merged in."""
-    return Config.model_validate(tomllib.loads(text))
+    try:
+        return Config.model_validate(tomllib.loads(text))
+    except (tomllib.TOMLDecodeError, ValidationError) as exc:
+        raise LlmctlError(f"bad config file: {exc}", code=ErrorCode.BAD_CONFIG) from exc
 
 
 def resolve_server(server: Path) -> Path:
@@ -156,4 +161,13 @@ def load(path: Path | None = None) -> Config:
     if not path.exists():
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(DEFAULT_CONFIG)
-    return parse(path.read_text())
+    return parse(read(path))
+
+
+def read(path: Path | None = None) -> str:
+    """The config file's text; one it cannot read is a bad config, not a crash."""
+    path = path or config_path()
+    try:
+        return path.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError) as exc:
+        raise LlmctlError(f"bad config file: {exc}", code=ErrorCode.BAD_CONFIG) from exc

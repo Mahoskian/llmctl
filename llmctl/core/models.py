@@ -9,13 +9,12 @@ from typing import Literal
 
 from pydantic import BaseModel, Field
 
+# Re-exported: commands and core modules have always imported it from here.
+from .errors import LlmctlError as LlmctlError
+
 # stopped: nothing is up.   loading: session is up, server not answering yet.
 # running: answering health checks.   failed: it started and then died.
 State = Literal["stopped", "loading", "running", "failed"]
-
-
-class LlmctlError(Exception):
-    """A failure the user can act on. Shown as one line, never a traceback."""
 
 
 class ModelInfo(BaseModel):
