@@ -6,7 +6,7 @@ Each task gets a directory under the state dir:
     out.jsonl    the harness's output, one JSON event per line as it happens
     err.log      its stderr
     exit         its exit code, written when it ends
-    lock         held while a foreground task runs (a detached one has its tmux session)
+    lock         held while a foreground task runs (a detached one has its own tmux pane)
     summary.json its result, kept the first time it is read as finished
 
 A foreground task and a detached one write the same files, so `result` reads
