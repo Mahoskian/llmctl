@@ -101,10 +101,12 @@ cancel or follow again; then `{"event": {...}}` for each event of the harness's
 output as it is written (as the harness printed it, or
 `{"type": "text", "text": <line>}` for a text harness), then `{"result": {...}}`
 once the task is over. A failure ends the stream with the error document on one
-line. `--follow` starts from the first event, so it can be run at any time; with
-`--detach`, `--stream` starts the task in tmux and follows it, and stopping the
-stream leaves the task running. The schema document lists these under `streams`:
-each command's option and the schema of a line.
+line. `--follow` starts from the first event, so it can be run at any time. If
+the reader of `ask --stream` goes away (`| head -n 1`), the task is stopped with
+all it started, as Ctrl-C stops it; with `--detach`, `--stream` starts the task
+in tmux and follows it, and stopping the stream leaves the task running. The
+schema document lists these under `streams`: each command's option and the
+schema of a line.
 
 ## Configuration
 

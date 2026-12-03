@@ -4,8 +4,10 @@ from __future__ import annotations
 
 import fcntl
 import json
+import os
 import queue
 import shutil
+import signal
 import subprocess
 import sys
 import threading
@@ -302,3 +304,81 @@ def test_a_follower_passes_on_a_line_written_in_pieces_once_and_whole(monkeypatc
 def test_following_an_unknown_job_says_so():
     with pytest.raises(LlmctlError, match="unknown job 'nope'"):
         jobs.follow("nope", lambda event: None)
+
+
+# Ticks until the file named by its prompt exists, with a child of its own that waits too.
+TICKER = (
+    'sh -c \'while [ ! -e "$0" ]; do sleep 0.1; done\' "$0" & '
+    'while [ ! -e "$0" ]; do echo \'{"type": "tick"}\'; sleep 0.2; done; '
+    'echo \'{"type": "result", "result": "ok"}\''
+)
+
+
+def _processes_naming(*texts: str) -> list[str]:
+    """The command lines of the processes whose command line holds any of `texts`."""
+    found = []
+    for entry in Path("/proc").iterdir():
+        if entry.name.isdigit() and entry.name != str(os.getpid()):
+            try:
+                line = (entry / "cmdline").read_bytes().replace(b"\0", b" ").decode()
+            except OSError:
+                continue  # gone already
+            if any(text in line for text in texts):
+                found.append(line)
+    return found
+
+
+def _ticking(gate: Path, *options: str) -> tuple[subprocess.Popen, str]:
+    """llmctl streaming the ticker's task, once it is running; and the task's job id."""
+    _add_harness("ticker", TICKER, "stream-json")
+    llmctl = subprocess.Popen(
+        [*LLMCTL, "harness", "ask", "ticker", str(gate), "--stream", *options],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.DEVNULL,
+    )
+    job = json.loads(llmctl.stdout.readline())["job"]
+    assert json.loads(llmctl.stdout.readline())["event"] == {"type": "tick"}
+    return llmctl, job
+
+
+def _close_the_reader(llmctl: subprocess.Popen) -> None:
+    llmctl.stdout.close()  # as `| head -n 2` does once it has its lines
+
+
+@pytest.mark.skipif(not Path("/proc/self/cmdline").exists(), reason="needs /proc")
+@pytest.mark.parametrize(
+    "end",
+    [
+        _close_the_reader,
+        lambda llmctl: llmctl.send_signal(signal.SIGINT),
+        lambda llmctl: llmctl.send_signal(signal.SIGHUP),  # its terminal closed
+    ],
+    ids=["reader-gone", "interrupt", "hangup"],
+)
+def test_a_foreground_run_that_is_ended_stops_the_task_and_all_it_started(served, tmp_path, end):
+    gate = tmp_path / "never"
+    llmctl, job = _ticking(gate)
+    try:
+        end(llmctl)
+        assert llmctl.wait(timeout=20) != 0
+        # The harness, its child, the wrapper and tee, all gone by the time llmctl is.
+        assert _processes_naming(str(gate), str(jobs.jobs_dir() / job)) == []
+        assert not jobs._held(job)  # the lock is free
+        assert harness.result(job).state in ("lost", "failed")
+    finally:
+        gate.touch()  # ends whatever a failure left running
+        if llmctl.poll() is None:
+            llmctl.kill()
+
+
+def test_a_detached_task_runs_on_when_its_stream_is_not_read(served, tmp_path):
+    gate = tmp_path / "go"
+    llmctl, job = _ticking(gate, "--detach")
+    try:
+        _close_the_reader(llmctl)
+        llmctl.wait(timeout=20)
+        assert harness.result(job).state == "running"
+    finally:
+        gate.touch()
+    _until(lambda: harness.result(job).state != "running")
+    assert harness.result(job).answer == "ok"
