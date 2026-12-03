@@ -341,7 +341,15 @@ class Text:
         )
 
     def finish(self, output: Path, out: AskResult) -> None:
-        text = _tail(output, lines=10_000)
+        # The whole output as printed (newline="" keeps its line ends), less the
+        # blank space around it; the first line keeps its indentation.
+        try:
+            with output.open(errors="replace", newline="") as f:
+                text = f.read().rstrip()
+        except OSError:
+            text = ""
+        blank = text[: len(text) - len(text.lstrip())]
+        text = text[max(blank.rfind("\n"), blank.rfind("\r")) + 1 :]
         out.answer = text or None
         out.ok = out.exit_code == 0 and bool(text)
 

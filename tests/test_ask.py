@@ -720,6 +720,16 @@ def test_a_failed_text_harness_says_why(served):
     )
 
 
+def test_a_text_answer_is_the_output_as_printed_however_long(served):
+    # Blank lines around it go; the indentation, the line ends and every line stay.
+    script = "printf '\\n \\n    def f():\\r\\n\\f        return 1\\n'; seq 1 10005; echo"
+    _add_harness("long", script, "text")
+    result = harness.ask("long", "count")
+    numbers = "\n".join(str(n) for n in range(1, 10006))
+    assert (result.state, result.ok) == ("done", True)
+    assert result.answer == f"    def f():\r\n\f        return 1\n{numbers}"
+
+
 def test_a_running_text_harness_reports_its_lines_so_far():
     folder = _job_folder("plainrun")
     job = jobs.load("plainrun").model_copy(update={"output": "text"})
