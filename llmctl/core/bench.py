@@ -66,11 +66,16 @@ def save(result: BenchResult) -> None:
 def history(model: str | None = None) -> BenchHistory:
     results = []
     try:
-        for line in history_path().read_text().splitlines():
-            if line.strip():
-                results.append(BenchResult.model_validate_json(line))
+        lines = history_path().read_text(errors="replace").splitlines()
     except OSError:
-        pass
+        lines = []
+    for line in lines:
+        # A line that does not parse is skipped, as a corrupt server or job record reads
+        # as absent: it is state llmctl wrote, not something the user must fix.
+        try:
+            results.append(BenchResult.model_validate_json(line))
+        except ValueError:
+            continue
     if model:
         results = [r for r in results if r.model == model]
     return BenchHistory(path=history_path(), results=results)

@@ -14,14 +14,11 @@ and `--json` on any command prints the same model for a machine.
 
 from __future__ import annotations
 
-import tomllib
-
-import pydantic
 import typer
 from typer.core import TyperGroup
 
 from .commands import attach, bench, harness, logs, model, restart, start, status, stop
-from .core.errors import ErrorCode, LlmctlError
+from .core.errors import LlmctlError
 from .ui import helptree
 from .ui.console import fail
 
@@ -58,6 +55,3 @@ def main() -> None:
         app()
     except LlmctlError as exc:
         fail(exc)
-    except (tomllib.TOMLDecodeError, pydantic.ValidationError) as exc:
-        # config.parse_raw already raises these as a coded error; this catches any other path.
-        fail(LlmctlError(f"bad config file: {exc}", code=ErrorCode.BAD_CONFIG))

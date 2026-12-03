@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import ast
+import os
 import re
 import shutil
 from pathlib import Path
@@ -11,7 +12,7 @@ import pytest
 
 from llmctl import cli
 from llmctl.commands import harness, restart, start
-from llmctl.core import config, harnesses, jobs
+from llmctl.core import bench, config, harnesses, jobs
 from llmctl.core.errors import ErrorCode, ExitCode
 from llmctl.core.models import LlmctlError
 from llmctl.core.tmux import SessionExists, TmuxError, TmuxSession
@@ -120,6 +121,31 @@ def _assert_fails(argv, code, exit_code, monkeypatch, capsys):
     assert exit_info.value.code == exit_code
     err = capsys.readouterr().err
     assert err.startswith("error: ") and "Traceback" not in err
+
+
+def test_a_config_that_is_not_utf8_is_a_bad_config(monkeypatch, capsys):
+    config.config_path().write_bytes(b"port = 8080\n# \xff\n")
+    _assert_fails(["model", "list"], "bad_config", 5, monkeypatch, capsys)
+    assert _code(harnesses.defined_in_file) == "bad_config"
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root reads any file")
+def test_an_unreadable_config_is_a_bad_config(monkeypatch, capsys):
+    config.config_path().chmod(0)
+    _assert_fails(["model", "list"], "bad_config", 5, monkeypatch, capsys)
+
+
+def test_a_corrupt_bench_history_line_is_skipped_not_a_bad_config(monkeypatch, capsys):
+    kept = bench.new_result("good", "/m.gguf", 4096)
+    bench.save(kept)
+    with bench.history_path().open("a") as handle:
+        handle.write('{"model": 5}\nnot json\n')
+    assert bench.history().results == [kept]
+    monkeypatch.setattr("sys.argv", ["llmctl", "bench", "history"])
+    with pytest.raises(SystemExit) as exit_info:
+        cli.main()
+    assert exit_info.value.code == 0
+    assert capsys.readouterr().err == ""
 
 
 @needs_tmux

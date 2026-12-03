@@ -31,7 +31,7 @@ def session_for(cfg: config.Config, name: str) -> TmuxSession:
 
 def defined_in_file() -> set[str]:
     """Harness names the config file itself defines (as opposed to built-ins)."""
-    return set(config.parse_raw(config.config_path().read_text()).harnesses)
+    return set(config.parse_raw(config.read()).harnesses)
 
 
 def listing() -> HarnessList:
