@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import re
 import shutil
 import subprocess
 from collections.abc import Sequence
@@ -13,6 +14,16 @@ from pydantic import BaseModel, ConfigDict
 WINDOW = "server"
 # tmux has no "unlimited" scrollback; this is large, and memory is used only as it fills.
 SCROLLBACK_LINES = 1_000_000
+
+
+def _pane_id(printed: str) -> str | None:
+    """The pane id `new-window -P` printed, or None if there is none.
+
+    It is the first line: an after-new-window hook in the user's tmux.conf can
+    print to the same output after it.
+    """
+    first = printed.split("\n", 1)[0].strip()
+    return first if re.fullmatch(r"%\d+", first) else None
 
 
 class TmuxError(RuntimeError):
@@ -164,7 +175,7 @@ class TmuxSession(BaseModel):
                 self._run("kill-session", "-t", target)
                 raise TmuxError(result.stderr.strip() or f"tmux {step[0]} failed")
             if step[0] == "new-window":
-                pane = result.stdout.strip() or None
+                pane = _pane_id(result.stdout)
         return pane
 
     def pid(self) -> int | None:

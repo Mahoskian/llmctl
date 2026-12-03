@@ -587,6 +587,47 @@ def test_a_failed_detached_task_is_over_once_its_program_ends_though_its_session
         _private_tmux(sock, "kill-server")
 
 
+@pytest.mark.parametrize("printed", ["after the pane id", "instead of it"])
+def test_a_detached_task_reads_running_whatever_tmux_prints_with_its_pane_id(
+    served, tmp_path, monkeypatch, printed
+):
+    # A hook in the user's tmux.conf can print to the output new-window gives the pane id on.
+    sock, gate, script = tmp_path / "own.sock", tmp_path / "gate", tmp_path / "fails.py"
+    conf = tmp_path / "tmux.conf"
+    conf.write_text("set-hook -g after-new-window 'display-message -p hooked'\n")
+    script.write_text(FAILS_WHEN_LET)
+    cfg = config.config_path()
+    command = f'["{sys.executable}", "{script}", "{gate}"]'
+    cfg.write_text(cfg.read_text() + f"\n[harnesses.fails]\ncommand = {command}\nask = []\n")
+    _private_tmux(sock, "-f", str(conf), "new-session", "-d", "-s", "holder", "sleep 120")
+    if printed == "instead of it":  # no pane id to be read: the job goes by its session
+        real_run = TmuxSession._run
+
+        def run(self, *args):
+            done = real_run(self, *args)
+            if args[0] == "new-window":
+                done.stdout = "hooked\n"
+            return done
+
+        monkeypatch.setattr(TmuxSession, "_run", run)
+    try:
+        monkeypatch.setenv("TMUX", f"{sock},1,0")
+        started = harness.ask("fails", "go", detach=True)
+        pane = json.loads((jobs.jobs_dir() / started.job / "job.json").read_text())["tmux_pane"]
+        if printed == "instead of it":
+            assert pane is None
+        else:
+            assert pane.startswith("%") and pane[1:].isdigit()
+        assert harness.result(started.job).state == "running"
+
+        gate.touch()
+        _wait_until(lambda: harness.result(started.job).state != "running", timeout=5)
+        ended = harness.result(started.job)
+        assert (ended.state, ended.exit_code, ended.detail) == ("failed", 3, "model not found")
+    finally:
+        _private_tmux(sock, "kill-server")
+
+
 def test_prune_takes_a_detached_task_started_before_its_machine_last_booted_as_over(
     tmp_path, monkeypatch
 ):
