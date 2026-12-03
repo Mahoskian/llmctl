@@ -3,9 +3,9 @@
 The stand-in is a real process that tmux launches, so the lifecycle tests
 exercise the same path as production: session, log file, health checks.
 
-Every result and error document a test has a command print under --json is
-checked against `llmctl schema`, so the schema is tested by every command the
-suite runs, including ones added later.
+Every result and error document a test has a command print under --json, and
+every line it has one print in a stream, is checked against `llmctl schema`, so
+the schema is tested by every command the suite runs, including ones added later.
 """
 
 from __future__ import annotations
@@ -186,11 +186,18 @@ emit({{
 '''
 
 
-def schema_problem(document: dict, path: str | None, text: str) -> str | None:
-    """Why `text`, printed by command `path` under --json, does not match the schema
-    `document`; None when it does. A None path means an error document."""
+def schema_problem(
+    document: dict, path: str | None, text: str, *, stream: bool = False
+) -> str | None:
+    """Why `text`, printed by command `path` under --json, or as a line of its stream,
+    does not match the schema `document`; None when it does. A None path means an
+    error document."""
     if path is None:
         expected = document["error"]
+    elif stream:
+        if path not in document["streams"]:
+            return f"'{path}' printed a stream line but declares no stream"
+        expected = document["streams"][path]["line"]
     elif path not in document["commands"]:
         return f"'{path}' printed a result under --json but is not in the schema"
     elif (expected := document["commands"][path]) is None:
@@ -222,7 +229,7 @@ def _command_path() -> str | None:
 
 @pytest.fixture(autouse=True)
 def json_output_matches_the_schema(monkeypatch, machine_interface):
-    """Yields the (command path, result model name) of each result it checked."""
+    """Yields the (command path, model name) of each result and stream line it checked."""
     problems: list[str] = []
     checked: list[tuple[str, str]] = []
 
@@ -234,8 +241,16 @@ def json_output_matches_the_schema(monkeypatch, machine_interface):
             checked.append((path, type(result).__name__))
         console.emit(result, as_json, render)
 
+    def checked_emit_line(line):
+        if (path := _command_path()) is not None:
+            text = line.model_dump_json()
+            if problem := schema_problem(machine_interface, path, text, stream=True):
+                problems.append(problem)
+            checked.append((path, type(line).__name__))
+        console.emit_line(line)
+
     def checked_fail(error, as_json=False):
-        if as_json:
+        if as_json or console.stream_requested:
             text = ErrorDocument.of(error).model_dump_json()
             if problem := schema_problem(machine_interface, None, text):
                 problems.append(problem)
@@ -246,6 +261,8 @@ def json_output_matches_the_schema(monkeypatch, machine_interface):
         module = importlib.import_module(f"llmctl.commands.{info.name}")
         if getattr(module, "emit", None) is console.emit:
             monkeypatch.setattr(module, "emit", checked_emit)
+        if getattr(module, "emit_line", None) is console.emit_line:
+            monkeypatch.setattr(module, "emit_line", checked_emit_line)
     monkeypatch.setattr(cli, "fail", checked_fail)
     yield checked
     assert problems == []

@@ -103,6 +103,25 @@ def test_output_that_does_not_match_is_caught():
     assert schema_problem(document, None, json.dumps(made_up)) is not None
     ok = {"was_running": True, "forced": False, "model": None}
     assert schema_problem(document, "stop", json.dumps(ok)) is None
+    event = json.dumps({"event": {"type": "system"}})
+    assert schema_problem(document, "harness ask", event, stream=True) is None
+    assert schema_problem(document, "harness ask", event) is not None  # not its --json result
+    assert schema_problem(document, "stop", event, stream=True) is not None  # stop has no stream
+    assert schema_problem(document, "harness ask", '{"result": {}}', stream=True) is not None
+
+
+def test_the_commands_that_stream_say_with_which_option_and_what_each_line_is():
+    document = json.loads(schema.run().model_dump_json())
+    streams = document["streams"]
+    assert {path: stream["option"] for path, stream in streams.items()} == {
+        "harness ask": "--stream",
+        "harness result": "--follow",
+    }
+    for stream in streams.values():
+        choices = {json.dumps(choice) for choice in stream["line"]["anyOf"]}
+        assert choices == {'{"$ref": "#/$defs/StreamEvent"}', '{"$ref": "#/$defs/StreamResult"}'}
+        jsonschema.Draft202012Validator.check_schema(stream["line"])
+        assert stream["line"]["$schema"] == "https://json-schema.org/draft/2020-12/schema"
 
 
 def test_a_command_added_later_is_picked_up_without_a_list_to_keep():
@@ -140,7 +159,8 @@ def test_every_declared_result_is_checked_against_real_output(
     # any of them fails here, not only on the commands other tests happen to run with it.
     # attach, the one command that only hands the terminal over, has a null entry. The
     # options that hand it over instead of printing (logs -f, start --foreground,
-    # harness run --no-tmux) are not run.
+    # harness run --no-tmux) are not run. A command that can stream is run with its
+    # streaming option too, so each line it prints is checked against its stream's schema.
     project = tmp_path / "project"
     project.mkdir()
     monkeypatch.chdir(project)
@@ -153,6 +173,11 @@ def test_every_declared_result_is_checked_against_real_output(
         out = runner.invoke(cli.app, list(argv) if "--json" in argv else [*argv, "--json"])
         assert out.exit_code == 0, (argv, out.output)
         return json.loads(out.stdout)
+
+    def stream(*argv: str) -> list[dict]:
+        out = runner.invoke(cli.app, list(argv))
+        assert out.exit_code == 0, (argv, out.output)
+        return [json.loads(line) for line in out.stdout.splitlines()]
 
     run("start", "good", "--dry-run")
     run("start", "good", "--timeout", "20")
@@ -169,6 +194,8 @@ def test_every_declared_result_is_checked_against_real_output(
     run("harness", "ask", "agent", "do it")
     job = run("harness", "ask", "agent", "SLOW task", "-d")["job"]
     run("harness", "result", job)
+    streamed = stream("harness", "ask", "agent", "do it", "--stream")
+    stream("harness", "result", streamed[-1]["result"]["job"], "--follow")
     run("harness", "cancel", job)
     run("harness", "jobs")
     run("harness", "jobs", "prune")
@@ -188,5 +215,9 @@ def test_every_declared_result_is_checked_against_real_output(
         (path, model.__name__)
         for path, command in core_schema.commands(root)
         for model in core_schema.declared(command) or ()
+    } | {
+        (path, model.__name__)
+        for path, command in core_schema.commands(root)
+        for model in (core_schema.streamed(command) or ("", ()))[1]
     }
     assert set(json_output_matches_the_schema) == declared

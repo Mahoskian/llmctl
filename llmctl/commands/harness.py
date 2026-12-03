@@ -31,7 +31,7 @@ from ..core.models import (
     StreamEvent,
     StreamResult,
 )
-from ..core.schema import results
+from ..core.schema import results, streams
 from ..ui import console, views
 from ..ui.console import emit, emit_line, json_option, stream_option
 
@@ -273,6 +273,7 @@ def stop_command(
 
 @app.command("ask", no_args_is_help=True)
 @results(AskResult)
+@streams("--stream", StreamEvent, StreamResult)
 def ask_command(
     name: str = typer.Argument(..., help="Harness name."),
     prompt: str = typer.Argument(..., help="The task, as one quoted argument."),
@@ -326,6 +327,7 @@ def _print_event(event: dict[str, Any]) -> None:
 
 @app.command("result", no_args_is_help=True)
 @results(AskResult)
+@streams("--follow", StreamEvent, StreamResult)
 def result_command(
     job: str = typer.Argument(..., help="Job id, as printed by `ask`."),
     wait: bool = typer.Option(False, "--wait", "-w", help="Block until it has finished."),

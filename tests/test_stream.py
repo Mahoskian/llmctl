@@ -14,6 +14,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
+from conftest import schema_problem
 from typer.testing import CliRunner
 
 from llmctl import cli
@@ -73,11 +74,19 @@ class Lines:
             self.process.wait(timeout=10)
 
 
+def _well_formed(path: str, lines: list[dict], machine_interface: dict) -> None:
+    """Each of `lines` is a line of the stream of `path` as the schema has it."""
+    for line in lines:
+        assert schema_problem(machine_interface, path, json.dumps(line), stream=True) is None
+
+
 def _said(event: dict) -> str:
     return event["event"]["message"]["content"][0]["text"]
 
 
-def test_ask_stream_prints_each_event_as_it_comes_and_the_result_last(served, tmp_path):
+def test_ask_stream_prints_each_event_as_it_comes_and_the_result_last(
+    served, tmp_path, machine_interface
+):
     gate = tmp_path / "go"
     llmctl = Lines("harness", "ask", "agent", f"WAIT {gate}", "--stream")
     try:
@@ -98,9 +107,10 @@ def test_ask_stream_prints_each_event_as_it_comes_and_the_result_last(served, tm
     assert result["answer"].startswith(f"WAIT {gate}|new|auto-edit")
     assert result == json.loads(harness.result(result["job"]).model_dump_json())
     assert llmctl.process.returncode == 0
+    _well_formed("harness ask", [first, second, *rest], machine_interface)
 
 
-def test_result_follow_streams_a_detached_task_until_it_ends(served, tmp_path):
+def test_result_follow_streams_a_detached_task_until_it_ends(served, tmp_path, machine_interface):
     gate = tmp_path / "go"
     started = harness.ask("agent", f"WAIT {gate}", detach=True)
     llmctl = Lines("harness", "result", started.job, "--follow")
@@ -117,6 +127,7 @@ def test_result_follow_streams_a_detached_task_until_it_ends(served, tmp_path):
     result = rest[-1]["result"]
     assert (result["job"], result["state"]) == (started.job, "done")
     assert llmctl.process.returncode == 0
+    _well_formed("harness result", [first, second, *rest], machine_interface)
 
 
 def test_ask_detached_with_stream_follows_it_and_a_later_follow_replays_it(served):

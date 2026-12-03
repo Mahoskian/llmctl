@@ -325,6 +325,15 @@ class ExitCodeInfo(BaseModel):
     meaning: str
 
 
+class StreamSchema(BaseModel):
+    """What a command prints with an option that makes it stream: one JSON document per
+    line, each matching `line`, the last its result; a failure ends it with the error
+    document on one line instead."""
+
+    option: str
+    line: dict[str, Any]
+
+
 class SchemaDocument(BaseModel):
     """What `llmctl schema` prints: the machine interface of every command."""
 
@@ -332,6 +341,9 @@ class SchemaDocument(BaseModel):
     # Command path ("model list") -> JSON schema of what it prints under --json on success;
     # null for a command that has no --json.
     commands: dict[str, dict[str, Any] | None]
+    # Command path -> what it prints with its streaming option instead (`harness ask
+    # --stream`); only the commands that have one are listed.
+    streams: dict[str, StreamSchema]
     # JSON schema of the error document a failing command prints under --json instead.
     error: dict[str, Any]
     # Each error code -> the exit code it ends the program with.
