@@ -58,7 +58,7 @@ class Harness(BaseModel):
 
     # Opens it interactively.
     command: list[str]
-    # Added to `command` for a headless run (one prompt in, events out). None
+    # Added to `command` for a headless run (one prompt in, an answer out). None
     # means the harness cannot be driven that way. The prompt goes last.
     ask: list[str] | None = None
     # Added to a headless run to name a new conversation, or continue one.
