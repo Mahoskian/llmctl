@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from importlib.metadata import version
 
 import pytest
 from typer.testing import CliRunner
@@ -136,6 +137,11 @@ def test_a_bare_group_prints_its_help(group):
     out = runner.invoke(app, [group])
     assert "Usage:" in out.output
     assert f"llmctl {group}" in out.output.replace("root", "llmctl")
+
+
+def test_version_prints_the_installed_version():
+    out = runner.invoke(app, ["--version"])
+    assert (out.exit_code, out.stdout) == (0, f"llmctl {version('llmctl')}\n")
 
 
 def test_old_flat_names_are_gone():

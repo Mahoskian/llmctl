@@ -17,6 +17,7 @@ from .console import console
 
 FLAT_TITLE = "Server"
 OPTIONS = [
+    ("--version", "Show the version and exit."),
     ("--install-completion", "Install completion for the current shell."),
     ("--show-completion", "Show completion for the current shell."),
     ("--help", "Show this message and exit."),
