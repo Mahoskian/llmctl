@@ -6,19 +6,43 @@ import json
 import shutil
 import time
 from concurrent.futures import ThreadPoolExecutor
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
 
 import pytest
 from typer.testing import CliRunner
 
 from llmctl.cli import app
 from llmctl.commands import harness, start, status
-from llmctl.core import jobs
+from llmctl.core import config, jobs
 from llmctl.core.models import AskResult, HarnessEnv, LlmctlError
 from llmctl.ui import views
 
 pytestmark = pytest.mark.skipif(shutil.which("tmux") is None, reason="tmux is not installed")
 runner = CliRunner()
+
+
+def _job_folder(
+    job_id: str, *, days_ago: float = 0, exit_code: int | None = None, tmux_session=None
+) -> Path:
+    """A job's folder as a run leaves it, for a job started `days_ago` days back."""
+    folder = jobs.jobs_dir() / job_id
+    folder.mkdir(parents=True)
+    job = jobs.Job(
+        id=job_id,
+        harness="agent",
+        prompt="hi",
+        cwd=str(folder),
+        command=["x"],
+        started_at=datetime.now(UTC) - timedelta(days=days_ago),
+        detached=tmux_session is not None,
+        tmux_session=tmux_session,
+    )
+    (folder / "job.json").write_text(job.model_dump_json())
+    (folder / "out.jsonl").write_text(json.dumps({"type": "result", "result": "an answer"}) + "\n")
+    if exit_code is not None:
+        (folder / "exit").write_text(f"{exit_code}\n")
+    return folder
 
 
 @pytest.fixture
@@ -150,6 +174,46 @@ def test_foreground_task_in_flight_is_running_not_lost(tmp_path, capsys):
     views.show_ask(current)
     shown = capsys.readouterr().out
     assert "running" in shown and "tmux attach" not in shown  # there is no session to watch
+
+
+def test_a_finished_task_is_summarised_and_its_output_not_read_again(served, monkeypatch):
+    done = harness.ask("agent", "write the tests")
+    failed = harness.ask("agent", "CRASH please")
+    for job in (done, failed):
+        assert (jobs.jobs_dir() / job.job / "summary.json").exists()
+
+    def parse_again(path):
+        raise AssertionError(f"read {path} again")
+
+    monkeypatch.setattr(jobs, "_events", parse_again)
+    monkeypatch.setattr(jobs, "_tail", parse_again)
+    (jobs.jobs_dir() / done.job / "out.jsonl").write_text("overwritten\n")
+    assert harness.result(done.job) == done
+    assert harness.result(failed.job) == failed
+    assert {j.job: j for j in harness.job_list().jobs} == {done.job: done, failed.job: failed}
+
+
+def test_a_task_is_not_summarised_until_all_of_it_has_ended(served):
+    detached = harness.ask("agent", "SLOW task", detach=True)
+    assert harness.result(detached.job).state == "running"
+    assert not (jobs.jobs_dir() / detached.job / "summary.json").exists()
+    harness.cancel(detached.job)
+    assert harness.result(detached.job).state == "lost"
+    assert not (jobs.jobs_dir() / detached.job / "summary.json").exists()
+
+    # An exit code is there but its tmux session is still up: tee may not be done.
+    session = config.load().session  # the stand-in server's session, which is up
+    folder = _job_folder("exited", tmux_session=session, exit_code=0)
+    assert harness.result("exited").state == "done"
+    assert not (folder / "summary.json").exists()
+
+
+def test_an_unreadable_summary_is_rebuilt(served):
+    first = harness.ask("agent", "one")
+    summary = jobs.jobs_dir() / first.job / "summary.json"
+    summary.write_text("{not json")
+    assert harness.result(first.job) == first
+    assert AskResult.model_validate_json(summary.read_text()) == first
 
 
 def test_jobs_lists_newest_first(served):

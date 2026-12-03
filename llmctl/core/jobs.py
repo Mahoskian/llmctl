@@ -7,6 +7,7 @@ Each task gets a directory under the state dir:
     err.log      its stderr
     exit         its exit code, written when it ends
     lock         held while a foreground task runs (a detached one has its tmux session)
+    summary.json its result, kept the first time it is read as finished
 
 A foreground task and a detached one write the same files, so `result` reads
 both the same way, and a task can be read back long after it ran.
@@ -14,6 +15,7 @@ both the same way, and a task can be read back long after it ran.
 
 from __future__ import annotations
 
+import contextlib
 import fcntl
 import json
 import os
@@ -35,6 +37,7 @@ from .tmux import TmuxError, TmuxSession
 WRAPPER = '{ "$@" 2>"$LLMCTL_ERR"; echo $? >"$LLMCTL_EXIT"; } | tee "$LLMCTL_OUT"'
 
 LOCK = "lock"
+SUMMARY = "summary.json"
 
 
 class Job(BaseModel):
@@ -234,12 +237,52 @@ def _tail(path: Path, lines: int = 5) -> str:
         return ""
 
 
+def _over(job: Job) -> bool:
+    """True once nothing of `job` runs any more, so its output file is complete.
+
+    The exit code is written before tee has copied the last of the output, so
+    an exit code alone does not mean the output is all there yet.
+    """
+    if job.tmux_session and TmuxSession(name=job.tmux_session).exists():
+        return False
+    return not _held(job.id)
+
+
+def _summary(job_id: str) -> AskResult | None:
+    """The result kept when the job was first read as finished, if there is one."""
+    try:
+        cached = AskResult.model_validate_json((_dir(job_id) / SUMMARY).read_text())
+    except (OSError, ValueError):
+        return None  # none yet, or unreadable: read the output again and rewrite it
+    cached.output_path = _dir(job_id) / "out.jsonl"  # still right if the state dir moved
+    return cached
+
+
+def _keep_summary(job_id: str, out: AskResult) -> None:
+    """Write `out` as the job's summary; a reader never sees half of one."""
+    partial = _dir(job_id) / f".{SUMMARY}.{secrets.token_hex(4)}"
+    try:
+        partial.write_text(out.model_dump_json(indent=2))
+        os.replace(partial, _dir(job_id) / SUMMARY)
+    except OSError:
+        # Not kept (read-only, disk full): the next read parses the output again.
+        with contextlib.suppress(OSError):
+            partial.unlink(missing_ok=True)
+
+
 def result(job_id: str) -> AskResult:
-    """Where `job_id` stands, read from its files."""
+    """Where `job_id` stands, read from its files.
+
+    A finished job's result is kept in its summary file the first time it is
+    read, so later reads do not parse its output again.
+    """
     job = load(job_id)
     if job is None:
         raise LlmctlError(f"unknown job '{job_id}' (see 'llmctl harness jobs')")
     folder = _dir(job_id)
+    cached = _summary(job_id)
+    if cached is not None:
+        return cached
     out = AskResult(
         job=job.id,
         harness=job.harness,
@@ -252,7 +295,6 @@ def result(job_id: str) -> AskResult:
         started_at=job.started_at,
         output_path=folder / "out.jsonl",
     )
-    events = _events(out.output_path)
     try:
         out.exit_code = int((folder / "exit").read_text().strip())
     except (OSError, ValueError):
@@ -263,6 +305,7 @@ def result(job_id: str) -> AskResult:
         in_tmux = session is not None and session.exists()
         if in_tmux or _held(job_id):
             out.tmux_session = session.name if in_tmux else None
+            events = _events(out.output_path)
             said = [text for e in events if e.get("type") == "assistant" and (text := _text(e))]
             out.detail = f"{len(events)} events so far" + (
                 f"; last: {said[-1][:200]}" if said else ""
@@ -274,6 +317,7 @@ def result(job_id: str) -> AskResult:
             )
         return out
 
+    events = _events(out.output_path)
     final = next((e for e in reversed(events) if e.get("type") == "result"), None)
     if final is not None:
         out.answer = final.get("result") if isinstance(final.get("result"), str) else None
@@ -295,6 +339,8 @@ def result(job_id: str) -> AskResult:
     out.state = "done" if out.ok else "failed"
     if not out.ok:
         out.detail = _tail(folder / "err.log") or f"exit code {out.exit_code}, no answer"
+    if _over(job):
+        _keep_summary(job_id, out)
     return out
 
 
