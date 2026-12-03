@@ -3,11 +3,16 @@
 from __future__ import annotations
 
 import json
+import shutil
+import subprocess
+import sys
 from importlib.metadata import version
+from pathlib import Path
 
 import pytest
 from typer.testing import CliRunner
 
+import llmctl
 from llmctl.cli import app, main
 from llmctl.commands import model, start, status
 from llmctl.core import config
@@ -142,6 +147,18 @@ def test_a_bare_group_prints_its_help(group):
 def test_version_prints_the_installed_version():
     out = runner.invoke(app, ["--version"])
     assert (out.exit_code, out.stdout) == (0, f"llmctl {version('llmctl')}\n")
+
+
+def test_a_source_tree_with_no_installed_metadata_still_imports(tmp_path):
+    shutil.copytree(Path(llmctl.__file__).parent, tmp_path / "llmctl")
+    # -S leaves out site-packages, where the installed metadata lives.
+    out = subprocess.run(
+        [sys.executable, "-S", "-c", "import llmctl; print(llmctl.__version__)"],
+        cwd=tmp_path,
+        capture_output=True,
+        text=True,
+    )
+    assert (out.returncode, out.stdout) == (0, "0+unknown\n"), out.stderr
 
 
 def test_old_flat_names_are_gone():
