@@ -16,7 +16,7 @@ from ..core.models import (
     ScanResult,
 )
 from ..ui import views
-from ..ui.console import emit
+from ..ui.console import emit, json_option
 
 app = typer.Typer(no_args_is_help=True, help="The models llmctl knows about.")
 
@@ -68,7 +68,7 @@ def prune() -> PruneResult:
 
 @app.command("list")
 def list_command(
-    as_json: bool = typer.Option(False, "--json", help="Machine-readable output."),
+    as_json: bool = json_option(),
 ) -> None:
     """Show the configured models."""
     emit(list_(), as_json, views.show_models)
@@ -83,7 +83,7 @@ def add_command(
     arg: list[str] = typer.Option(
         None, "--arg", help="Extra llama-server flag for this model; repeat for more."
     ),
-    as_json: bool = typer.Option(False, "--json", help="Machine-readable output."),
+    as_json: bool = json_option(),
 ) -> None:
     """Register a model file in the config."""
     emit(add(file, name=name, ctx=ctx, mmproj=mmproj, args=arg or None), as_json, views.show_add)
@@ -93,7 +93,7 @@ def add_command(
 def scan_command(
     directory: Path | None = typer.Argument(None, help="Folder to search (default: LM Studio's)."),
     add_new: bool = typer.Option(False, "--add", help="Register every model not yet configured."),
-    as_json: bool = typer.Option(False, "--json", help="Machine-readable output."),
+    as_json: bool = json_option(),
 ) -> None:
     """Find model files on disk that are not configured yet."""
     emit(scan(directory, add_new=add_new), as_json, views.show_scan)
@@ -105,7 +105,7 @@ def remove_command(
     delete_files: bool = typer.Option(
         False, "--delete-files", help="Also delete the model file from disk. Cannot be undone."
     ),
-    as_json: bool = typer.Option(False, "--json", help="Machine-readable output."),
+    as_json: bool = json_option(),
 ) -> None:
     """Remove a model from the config, keeping its file unless told otherwise."""
     emit(remove(name, delete_files=delete_files), as_json, views.show_remove)
@@ -113,7 +113,7 @@ def remove_command(
 
 @app.command("prune")
 def prune_command(
-    as_json: bool = typer.Option(False, "--json", help="Machine-readable output."),
+    as_json: bool = json_option(),
 ) -> None:
     """Remove every model whose file no longer exists."""
     emit(prune(), as_json, views.show_prune)

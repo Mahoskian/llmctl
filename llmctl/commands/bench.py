@@ -9,7 +9,7 @@ from ..core.controller import START_TIMEOUT, Controller
 from ..core.errors import ErrorCode
 from ..core.models import BenchHistory, BenchResult, LlmctlError, ToolCheck
 from ..ui import views
-from ..ui.console import emit
+from ..ui.console import emit, json_option
 
 app = typer.Typer(no_args_is_help=True, help="Measure models and keep the results.")
 
@@ -114,7 +114,7 @@ def run_command(
     headroom: int | None = typer.Option(None, "--headroom", help="VRAM in MiB to leave free."),
     vision: bool = typer.Option(False, "--vision", help="Load the model's image input component."),
     tools: bool = typer.Option(True, "--tools/--no-tools", help="Also run the tool-call check."),
-    as_json: bool = typer.Option(False, "--json", help="Machine-readable output."),
+    as_json: bool = json_option(),
 ) -> None:
     """Measure a model's speed and memory, and save the result."""
     result = run(name, ctx=ctx, headroom=headroom, vision=vision, tools=tools)
@@ -124,7 +124,7 @@ def run_command(
 @app.command("history")
 def history_command(
     model: str | None = typer.Argument(None, help="Only this model's results."),
-    as_json: bool = typer.Option(False, "--json", help="Machine-readable output."),
+    as_json: bool = json_option(),
 ) -> None:
     """Show saved benchmark results side by side."""
     emit(history(model), as_json, views.show_history)
@@ -134,7 +134,7 @@ def history_command(
 def tools_command(
     port: int | None = typer.Option(None, "--port", "-p"),
     host: str | None = typer.Option(None, "--host"),
-    as_json: bool = typer.Option(False, "--json", help="Machine-readable output."),
+    as_json: bool = json_option(),
 ) -> None:
     """Check that the running model can make a tool call."""
     result = tools(host=host, port=port)

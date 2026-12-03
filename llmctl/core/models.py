@@ -7,7 +7,9 @@ from datetime import datetime
 from pathlib import Path
 from typing import Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
+
+from .errors import ErrorCode
 
 # Re-exported: commands and core modules have always imported it from here.
 from .errors import LlmctlError as LlmctlError
@@ -15,6 +17,35 @@ from .errors import LlmctlError as LlmctlError
 # stopped: nothing is up.   loading: session is up, server not answering yet.
 # running: answering health checks.   failed: it started and then died.
 State = Literal["stopped", "loading", "running", "failed"]
+
+
+class ErrorDetail(BaseModel):
+    code: ErrorCode
+    message: str
+    # What to do about it; null when there is nothing to add.
+    hint: str | None
+
+    @field_validator("message", "hint")
+    @classmethod
+    def _encodable(cls, text: str | None) -> str | None:
+        # Arguments and paths that are not UTF-8 arrive as lone surrogates, which JSON
+        # cannot hold: write such a byte as \xff instead of failing to print the error.
+        if text is None:
+            return None
+        try:
+            return text.encode("utf-8", "surrogateescape").decode("utf-8", "backslashreplace")
+        except UnicodeEncodeError:  # a surrogate not made from a byte, e.g. read from JSON
+            return text.encode("utf-8", "backslashreplace").decode("utf-8")
+
+
+class ErrorDocument(BaseModel):
+    """What a failing command prints under `--json`, in place of its result."""
+
+    error: ErrorDetail
+
+    @classmethod
+    def of(cls, error: LlmctlError) -> ErrorDocument:
+        return cls(error=ErrorDetail(code=error.code, message=error.message, hint=error.hint))
 
 
 class ModelInfo(BaseModel):

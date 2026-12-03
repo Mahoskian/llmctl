@@ -11,7 +11,7 @@ from ..core.controller import START_TIMEOUT, Controller
 from ..core.errors import ErrorCode
 from ..core.models import LlmctlError, ServePlan, StartResult
 from ..ui import views
-from ..ui.console import emit
+from ..ui.console import emit, json_option
 
 
 def plan(
@@ -83,7 +83,7 @@ def command(
         False, "--foreground", help="Run in this terminal instead of tmux (Ctrl-C stops it)."
     ),
     dry_run: bool = typer.Option(False, "--dry-run", help="Show the plan and exit."),
-    as_json: bool = typer.Option(False, "--json", help="Machine-readable output."),
+    as_json: bool = json_option(),
 ) -> None:
     """Start a model server in the background."""
     if dry_run or in_foreground:

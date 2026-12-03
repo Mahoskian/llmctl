@@ -11,7 +11,7 @@ from ..core.controller import Controller
 from ..core.errors import ErrorCode
 from ..core.models import LlmctlError, LogTail
 from ..ui import views
-from ..ui.console import emit
+from ..ui.console import emit, json_option
 
 
 def run(*, lines: int = 50) -> LogTail:
@@ -29,7 +29,7 @@ def follow(*, lines: int = 50) -> None:
 def command(
     lines: int = typer.Option(50, "--lines", "-n", help="How many lines from the end."),
     follow_log: bool = typer.Option(False, "--follow", "-f", help="Keep printing new lines."),
-    as_json: bool = typer.Option(False, "--json", help="Machine-readable output."),
+    as_json: bool = json_option(),
 ) -> None:
     """Show the end of the server log."""
     if follow_log:
