@@ -21,7 +21,7 @@ import typer
 from typer.core import TyperGroup
 
 from .commands import attach, bench, harness, logs, model, restart, start, status, stop
-from .core.models import LlmctlError
+from .core.errors import ErrorCode, LlmctlError
 from .ui import helptree
 from .ui.console import fail
 
@@ -57,6 +57,7 @@ def main() -> None:
     try:
         app()
     except LlmctlError as exc:
-        fail(str(exc))
+        fail(exc)
     except (tomllib.TOMLDecodeError, pydantic.ValidationError) as exc:
-        fail(f"bad config file: {exc}")
+        # config.parse_raw already raises these as a coded error; this catches any other path.
+        fail(LlmctlError(f"bad config file: {exc}", code=ErrorCode.BAD_CONFIG))

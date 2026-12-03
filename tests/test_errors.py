@@ -8,10 +8,12 @@ from pathlib import Path
 
 import pytest
 
+from llmctl import cli
 from llmctl.commands import restart, start
 from llmctl.core import config, harnesses, jobs
 from llmctl.core.errors import ErrorCode, ExitCode
 from llmctl.core.models import LlmctlError
+from llmctl.ui import console
 
 PACKAGE = Path(__file__).parent.parent / "llmctl"
 
@@ -67,3 +69,46 @@ def test_a_bad_config_file_is_a_coded_error(text):
     with pytest.raises(LlmctlError, match="bad config file") as info:
         config.parse(text)
     assert info.value.code == "bad_config"
+
+
+CLASSES = [
+    # (command line, code, exit code): one or more per class of failure
+    (["harness", "add", "bad name!", "x"], "invalid_argument", 1),
+    (["start", "nope", "--dry-run"], "model_not_found", 3),
+    (["harness", "result", "nope"], "job_not_found", 3),
+    (["restart"], "not_running", 4),
+    (["start", "qwen", "--foreground"], "server_not_found", 5),
+    (["model", "list"], "bad_config", 5),
+]
+
+
+@pytest.mark.parametrize(("argv", "code", "exit_code"), CLASSES)
+def test_each_class_of_failure_has_its_exit_code(
+    argv, code, exit_code, monkeypatch, capsys, tmp_path
+):
+    # Nothing is at this path, so --foreground stops before it could exec a server.
+    monkeypatch.setenv("LLMCTL_SERVER", str(tmp_path / "no-such-llama-server"))
+    if code == "bad_config":
+        config.config_path().write_text("port = ")
+    seen = []
+
+    def spy(error):
+        seen.append(error)
+        console.fail(error)
+
+    monkeypatch.setattr(cli, "fail", spy)
+    monkeypatch.setattr("sys.argv", ["llmctl", *argv])
+    with pytest.raises(SystemExit) as exit_info:
+        cli.main()
+    assert [error.code for error in seen] == [code]
+    assert exit_info.value.code == exit_code
+    err = capsys.readouterr().err
+    assert err.startswith("error: ") and "Traceback" not in err
+
+
+def test_the_error_line_shows_the_hint_as_written(capsys):
+    error = LlmctlError("no [models.x] block", code=ErrorCode.BAD_CONFIG, hint="fix [it]")
+    with pytest.raises(SystemExit) as exit_info:
+        console.fail(error)
+    assert exit_info.value.code == 5
+    assert capsys.readouterr().err == "error: no [models.x] block; fix [it]\n"

@@ -125,7 +125,7 @@ def test_main_turns_errors_into_one_line(monkeypatch, capsys):
     monkeypatch.setattr("sys.argv", ["llmctl", "start", "nope", "--dry-run"])
     with pytest.raises(SystemExit) as exit_info:
         main()
-    assert exit_info.value.code == 1
+    assert exit_info.value.code == 3
     captured = capsys.readouterr()
     assert "unknown model" in captured.err
     assert "Traceback" not in captured.err

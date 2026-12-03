@@ -9,6 +9,9 @@ from typing import NoReturn
 
 from pydantic import BaseModel
 from rich.console import Console
+from rich.markup import escape
+
+from ..core.errors import LlmctlError
 
 console = Console()
 err = Console(stderr=True)
@@ -23,6 +26,9 @@ def emit[T: BaseModel](result: T, as_json: bool, render: Callable[[T], None]) ->
         render(result)
 
 
-def fail(message: str) -> NoReturn:
-    err.print(f"[red]error:[/red] {message}", highlight=False)
-    raise SystemExit(1)
+def fail(error: LlmctlError) -> NoReturn:
+    """Print `error` as one line on stderr and exit with its code's exit code."""
+    line = error.message if error.hint is None else f"{error.message}; {error.hint}"
+    # Escaped: messages hold config headers like [models.x], which rich takes for markup.
+    err.print(f"[red]error:[/red] {escape(line)}", highlight=False)
+    raise SystemExit(error.code.exit_code)
