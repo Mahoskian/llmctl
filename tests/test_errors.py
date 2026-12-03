@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import ast
 import re
+import shutil
 from pathlib import Path
 
 import pytest
@@ -16,6 +17,7 @@ from llmctl.core.models import LlmctlError
 from llmctl.ui import console
 
 PACKAGE = Path(__file__).parent.parent / "llmctl"
+needs_tmux = pytest.mark.skipif(shutil.which("tmux") is None, reason="tmux is not installed")
 
 
 def test_every_raise_names_a_code():
@@ -37,9 +39,10 @@ def test_codes_are_unique_and_each_has_an_error_class():
     assert len(ErrorCode.__members__) == len(ErrorCode)  # no two names share a string
     for code in ErrorCode:
         assert re.fullmatch(r"[a-z]+(_[a-z]+)*", code.value), code
-        # 2 is typer's: llmctl's own failures never claim it.
-        assert code.exit_code in {1, 3, 4, 5}, code
-    assert {code.exit_code for code in ErrorCode} == set(ExitCode) - {ExitCode.USAGE}
+    assert {code.exit_code for code in ErrorCode} == set(ExitCode)
+    # Usage means it never ran, so only these two share typer's exit code.
+    usage = {code for code in ErrorCode if code.exit_code == ExitCode.USAGE}
+    assert usage == {ErrorCode.INVALID_ARGUMENT, ErrorCode.UNSUPPORTED}
 
 
 def test_the_code_is_part_of_the_error():
@@ -73,7 +76,8 @@ def test_a_bad_config_file_is_a_coded_error(text):
 
 CLASSES = [
     # (command line, code, exit code): one or more per class of failure
-    (["harness", "add", "bad name!", "x"], "invalid_argument", 1),
+    (["harness", "add", "bad name!", "x"], "invalid_argument", 2),
+    (["harness", "remove", "qwen"], "unsupported", 2),
     (["start", "nope", "--dry-run"], "model_not_found", 3),
     (["harness", "result", "nope"], "job_not_found", 3),
     (["restart"], "not_running", 4),
@@ -90,6 +94,17 @@ def test_each_class_of_failure_has_its_exit_code(
     monkeypatch.setenv("LLMCTL_SERVER", str(tmp_path / "no-such-llama-server"))
     if code == "bad_config":
         config.config_path().write_text("port = ")
+    _assert_fails(argv, code, exit_code, monkeypatch, capsys)
+
+
+@needs_tmux
+def test_an_operation_that_ran_and_failed_exits_1(fake, monkeypatch, capsys):
+    # The stand-in server crashes on start for this model.
+    _assert_fails(["bench", "run", "broken", "--no-tools"], "start_failed", 1, monkeypatch, capsys)
+
+
+def _assert_fails(argv, code, exit_code, monkeypatch, capsys):
+    """Run `llmctl argv` as the installed command does; check the code and exit code."""
     seen = []
 
     def spy(error):

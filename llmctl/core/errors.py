@@ -5,7 +5,8 @@ tell failures apart without matching on the message. The code's class decides
 the exit code, as this table says; it is the one place both are defined.
 
     1  the operation ran and failed
-    2  usage: a bad option or argument, reported by typer itself
+    2  usage: it never ran; a bad option or argument (typer's own errors), a bad
+       value, or something the harness cannot do
     3  not found: a model, harness, job or file
     4  wrong state: something is already running, or nothing is
     5  environment or config: tmux, llama-server, a program or the config file
@@ -38,8 +39,10 @@ class ErrorCode(StrEnum):
     # 1: the operation ran and failed
     START_FAILED = "start_failed", ExitCode.FAILED
     REQUEST_FAILED = "request_failed", ExitCode.FAILED
-    INVALID_ARGUMENT = "invalid_argument", ExitCode.FAILED
-    UNSUPPORTED = "unsupported", ExitCode.FAILED
+
+    # 2: usage; it never ran, like typer's own usage errors
+    INVALID_ARGUMENT = "invalid_argument", ExitCode.USAGE
+    UNSUPPORTED = "unsupported", ExitCode.USAGE
 
     # 3: not found
     MODEL_NOT_FOUND = "model_not_found", ExitCode.NOT_FOUND
