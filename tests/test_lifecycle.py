@@ -3,14 +3,20 @@
 from __future__ import annotations
 
 import json
+import shlex
 import shutil
+import subprocess
+import sys
+import time
 
 import pytest
 from typer.testing import CliRunner
 
 from llmctl.cli import app
 from llmctl.commands import attach, logs, restart, start, status, stop
+from llmctl.core import config
 from llmctl.core.models import LlmctlError, StartResult
+from llmctl.core.tmux import WINDOW, TmuxSession
 
 pytestmark = pytest.mark.skipif(shutil.which("tmux") is None, reason="tmux is not installed")
 runner = CliRunner()
@@ -41,11 +47,48 @@ def test_start_status_stop(fake):
     assert stop.run().was_running is False
 
 
+def test_stop_is_graceful_while_the_pane_is_in_copy_mode(fake):
+    # Someone attached and scrolled back: a Ctrl-C pressed in the pane only leaves copy mode.
+    start.run("good", timeout=20)
+    window = f"={config.load().session}:{WINDOW}"
+    subprocess.run(["tmux", "copy-mode", "-t", window], check=True)
+    in_mode = ["tmux", "display-message", "-p", "-t", window, "#{pane_in_mode}"]
+    assert subprocess.run(in_mode, capture_output=True, text=True).stdout.strip() == "1"
+
+    stopped = stop.run(timeout=10)
+    assert (stopped.was_running, stopped.forced) == (True, False)
+    assert status.run().state == "stopped"
+
+
 def test_stop_kills_a_server_that_ignores_the_interrupt(fake):
     start.run("deaf", timeout=20)
     stopped = stop.run(timeout=1)
     assert (stopped.was_running, stopped.forced) == (True, True)
     assert status.run().state == "stopped"
+
+
+def test_interrupt_reaches_a_program_run_under_a_shell(fake, tmp_path):
+    ready, interrupted = tmp_path / "ready", tmp_path / "interrupted"
+    program = (
+        "import pathlib, time\n"
+        f"pathlib.Path({str(ready)!r}).touch()\n"
+        "try:\n"
+        "    time.sleep(30)\n"
+        "except KeyboardInterrupt:\n"
+        f"    pathlib.Path({str(interrupted)!r}).touch()\n"
+    )
+    session = TmuxSession(name=f"{config.load().session}-shell")
+    # One argument, so tmux runs it with a shell, which stays to run `true` after it.
+    session.create([f"{shlex.quote(sys.executable)} -c {shlex.quote(program)}; true"])
+    began = time.monotonic()
+    while not ready.exists() and time.monotonic() - began < 10:
+        time.sleep(0.05)
+
+    assert session.interrupt()
+    while session.exists() and time.monotonic() - began < 10:
+        time.sleep(0.05)
+    assert interrupted.exists()
+    assert not session.exists()
 
 
 def test_start_refuses_when_already_running(fake):
