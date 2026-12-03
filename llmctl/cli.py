@@ -73,9 +73,9 @@ app.add_typer(harness.app, name="harness")
 
 
 def main() -> None:
-    # The option sets this on every parse; cleared first for a failure raised before the
+    # The options set these on every parse; cleared first for a failure raised before the
     # options are parsed, which would otherwise read an earlier in-process run's value.
-    console.json_requested = False
+    console.json_requested = console.stream_requested = False
     try:
         app()
     except LlmctlError as exc:

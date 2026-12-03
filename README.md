@@ -56,6 +56,8 @@ llmctl harness ask qwen "fix the bug in calc.py"   # one task, headless; prints 
 llmctl harness ask qwen -r <job> "now add a test"  # continue that conversation
 llmctl harness ask qwen -d "long task"             # detached; returns a job id
 llmctl harness result <job> --wait                 # its state and answer
+llmctl harness ask qwen --stream "long task"       # each event as a JSON line, the result last
+llmctl harness result <job> --follow               # the same for a task already started
 llmctl harness jobs                                # recent tasks
 llmctl harness jobs prune                          # remove finished tasks over 30 days old
 llmctl harness jobs prune --days 7                 # ... or over 7; running ones always stay
@@ -92,6 +94,21 @@ for one with no `--json` (`attach`); the schema of the error document; the exit 
 of each error code; and what each exit code means. Each schema names the draft it
 follows (2020-12) in its `$schema` key. `llmctl --version` prints the
 version, which the document also holds.
+
+`harness ask --stream` and `harness result --follow` print JSON lines instead of
+one document, with or without `--json`: first `{"job": "<id>"}`, the job to
+cancel or follow again; then `{"event": {...}}` for each event of the harness's
+output as it is written (as the harness printed it, or
+`{"type": "text", "text": <line>}` for a text harness), then `{"result": {...}}`
+once the task is over. A failure ends the stream with the error document on one
+line. `--follow` starts from the first event, so it can be run at any time. If
+the reader of `ask --stream` goes away (`| head -n 1`), the task is stopped with
+all it started, as Ctrl-C, `kill` or a closed terminal (unless under `nohup`)
+stops it; with `--detach`, `--stream` starts the task in tmux and follows it,
+and stopping the stream leaves the task running. A task streamed in the
+foreground has no terminal: a program in it that prompts there (ssh, sudo)
+fails at once instead of waiting. The schema document lists these under
+`streams`: each command's option and the schema of a line.
 
 ## Configuration
 

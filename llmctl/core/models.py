@@ -295,6 +295,27 @@ class AskResult(BaseModel):
     warnings: list[str] = Field(default_factory=list)
 
 
+class StreamJob(BaseModel):
+    """The first line of `harness ask --stream` or `harness result --follow`: the job it
+    follows, so a reader can cancel it or follow it again."""
+
+    job: str
+
+
+class StreamEvent(BaseModel):
+    """A line of `harness ask --stream` or `harness result --follow`: one event of the
+    harness's output, as it was written. Stream-json events are as the harness printed
+    them; a text harness's output comes as {"type": "text", "text": <one line>}."""
+
+    event: dict[str, Any]
+
+
+class StreamResult(BaseModel):
+    """The last line of such a stream: the task's result, once it is over."""
+
+    result: AskResult
+
+
 class JobList(BaseModel):
     jobs: list[AskResult]
 
@@ -313,6 +334,15 @@ class ExitCodeInfo(BaseModel):
     meaning: str
 
 
+class StreamSchema(BaseModel):
+    """What a command prints with an option that makes it stream: one JSON document per
+    line, each matching `line`: the first names the job, the last is its result; a
+    failure ends it with the error document on one line instead."""
+
+    option: str
+    line: dict[str, Any]
+
+
 class SchemaDocument(BaseModel):
     """What `llmctl schema` prints: the machine interface of every command."""
 
@@ -320,6 +350,9 @@ class SchemaDocument(BaseModel):
     # Command path ("model list") -> JSON schema of what it prints under --json on success;
     # null for a command that has no --json.
     commands: dict[str, dict[str, Any] | None]
+    # Command path -> what it prints with its streaming option instead (`harness ask
+    # --stream`); only the commands that have one are listed.
+    streams: dict[str, StreamSchema]
     # JSON schema of the error document a failing command prints under --json instead.
     error: dict[str, Any]
     # Each error code -> the exit code it ends the program with.

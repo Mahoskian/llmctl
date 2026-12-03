@@ -1,8 +1,10 @@
 """The machine interface as data: what each command prints under `--json`.
 
 A command declares the models its `--json` can print with `@results(...)` on its
-typer wrapper. `build()` walks the command tree, so a command added later is in
-the document as soon as it is registered, with no list here to keep up to date.
+typer wrapper, and an option that makes it print a stream of JSON lines instead,
+with the models of those lines, with `@streams(...)`. `build()` walks the command
+tree, so a command added later is in the document as soon as it is registered, with
+no list here to keep up to date.
 """
 
 from __future__ import annotations
@@ -17,9 +19,10 @@ from pydantic.json_schema import GenerateJsonSchema
 
 from .. import __version__
 from .errors import ErrorCode, ExitCode
-from .models import ErrorDocument, ExitCodeInfo, SchemaDocument
+from .models import ErrorDocument, ExitCodeInfo, SchemaDocument, StreamSchema
 
 _RESULTS = "__llmctl_results__"
+_STREAMS = "__llmctl_streams__"
 
 
 def results[F: Callable[..., Any]](*models: type[BaseModel]) -> Callable[[F], F]:
@@ -30,6 +33,26 @@ def results[F: Callable[..., Any]](*models: type[BaseModel]) -> Callable[[F], F]
         return command
 
     return declare
+
+
+def streams[F: Callable[..., Any]](option: Any, *models: type[BaseModel]) -> Callable[[F], F]:
+    """Declare that `option` makes a command print one JSON document per line, of `models`.
+
+    `option` is the typer option itself, the default of the command's parameter, so its
+    name is written once, where the option is made, and read from there.
+    """
+    name = next(decl for decl in option.param_decls if decl.startswith("--"))
+
+    def declare(command: F) -> F:
+        setattr(command, _STREAMS, (name, models))
+        return command
+
+    return declare
+
+
+def streamed(command: Any) -> tuple[str, tuple[type[BaseModel], ...]] | None:
+    """The streaming option a click command's callback declares, with its line models."""
+    return getattr(command.callback, _STREAMS, None)
 
 
 def declared(command: Any) -> tuple[type[BaseModel], ...] | None:
@@ -78,6 +101,11 @@ def build(root: Any) -> SchemaDocument:
         commands={
             path: json_schema(models) if (models := declared(command)) else None
             for path, command in commands(root)
+        },
+        streams={
+            path: StreamSchema(option=stream[0], line=json_schema(stream[1]))
+            for path, command in commands(root)
+            if (stream := streamed(command))
         },
         error=json_schema((ErrorDocument,)),
         error_codes={code.value: int(code.exit_code) for code in ErrorCode},
