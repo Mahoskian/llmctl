@@ -1,0 +1,105 @@
+# llmctl
+
+Launch and inspect local [llama.cpp](https://github.com/ggml-org/llama.cpp) model servers from one command line.
+
+`llmctl` runs `llama-server` in a tmux session, tracks what is loaded, benchmarks
+models, and points coding agents (Qwen Code, aider, or your own) at the running server.
+
+## Install
+
+```sh
+uv tool install --editable .
+```
+
+Needs Python 3.12+, `tmux`, and a built `llama-server`. `nvidia-smi` is optional
+(used for VRAM figures).
+
+## Usage
+
+**Server**
+
+```sh
+llmctl start qwen --ctx 32768     # start in the background, wait until loaded
+llmctl status                     # state, model, context, uptime, RAM and VRAM
+llmctl attach                     # watch it live (detach with Ctrl-b d)
+llmctl logs -f                    # the log file; survives a crash
+llmctl restart                    # same settings again
+llmctl stop
+```
+
+**Models**
+
+```sh
+llmctl model list                 # configured models
+llmctl model scan --add           # register new files from LM Studio's folder
+llmctl model add path/to/m.gguf --name mymodel
+llmctl model remove mymodel       # --delete-files also deletes it from disk
+llmctl model prune                # drop entries whose file is gone
+```
+
+**Benchmarks**
+
+```sh
+llmctl bench run qwen             # speed, memory and tool-call check; result is saved
+llmctl bench history              # saved results side by side
+llmctl bench tools                # can the running model make a tool call
+```
+
+**Agent harnesses**
+
+```sh
+llmctl harness run qwen           # open Qwen Code in tmux, in this directory
+llmctl harness list               # known harnesses, and which are open
+llmctl harness stop qwen
+
+llmctl harness ask qwen "fix the bug in calc.py"   # one task, headless; prints the answer
+llmctl harness ask qwen -r <job> "now add a test"  # continue that conversation
+llmctl harness ask qwen -d "long task"             # detached; returns a job id
+llmctl harness result <job> --wait                 # its state and answer
+llmctl harness jobs                                # recent tasks
+
+llmctl harness add mine my-agent --url {url} --model {model}
+llmctl harness run -- <command>   # any other command, with the variables set
+eval "$(llmctl harness env)"      # or just the variables: OPENAI_BASE_URL etc.
+```
+
+`model`, `bench` and `harness` run bare print their help.
+
+## Scripting
+
+Every command takes `--json`, and every command is also a plain function that
+returns a pydantic model:
+
+```python
+from llmctl.commands import start, status
+
+result = start.run("qwen", ctx=32768)  # StartResult
+status.run().state  # "running"
+```
+
+## Configuration
+
+| What | Where |
+| --- | --- |
+| Server path, port, models, custom harnesses | `~/.config/llmctl/config.toml` (created on first run) |
+| Log, running-server record, harness jobs | `~/.local/state/llmctl/` |
+
+`llama-server` is looked up on `PATH` by default. To use a specific build, set
+`server` in the config or export `LLMCTL_SERVER=/path/to/llama-server`. A fresh
+config has no models: register them with `llmctl model scan --add` or
+`llmctl model add`. `XDG_CONFIG_HOME` and `XDG_STATE_HOME` are respected.
+
+## Development
+
+```sh
+uv sync
+uv run pytest
+uv run ruff check .
+```
+
+Layout: `commands/` holds one function per verb plus a thin typer wrapper,
+`core/` holds the logic and never prints, `ui/` renders results for people.
+
+## License
+
+[MIT](LICENSE)
