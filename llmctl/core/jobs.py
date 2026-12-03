@@ -70,6 +70,14 @@ def load(job_id: str) -> Job | None:
         return None
 
 
+def _new_id() -> str:
+    """A job id no earlier job has used, so a new run never reads an old one's files."""
+    while True:
+        job_id = secrets.token_hex(3)
+        if not _dir(job_id).exists():
+            return job_id
+
+
 def build(
     name: str,
     prompt: str,
@@ -133,7 +141,7 @@ def build(
         raise LlmctlError(f"harness '{name}' has a bad placeholder: {exc}") from exc
     command += [*(extra or []), prompt]
     return Job(
-        id=secrets.token_hex(3),
+        id=_new_id(),
         harness=name,
         prompt=prompt,
         cwd=cwd,

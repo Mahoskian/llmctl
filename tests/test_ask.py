@@ -235,6 +235,19 @@ def test_a_task_that_ends_while_it_is_read_is_not_summarised_from_half_its_outpu
     assert (folder / "summary.json").exists()
 
 
+def test_a_new_task_never_gets_the_id_of_an_earlier_one(served, monkeypatch):
+    draws = iter(["aaaaaa", "aaaaaa", "bbbbbb"])  # the second task draws the first's id first
+    real = jobs.secrets.token_hex
+    monkeypatch.setattr(
+        jobs.secrets, "token_hex", lambda n=None: next(draws) if n == 3 else real(n)
+    )
+    first = harness.ask("agent", "one")
+    second = harness.ask("agent", "two")
+    assert (first.job, second.job) == ("aaaaaa", "bbbbbb")
+    assert second.answer.startswith("two|")
+    assert harness.result(first.job).answer.startswith("one|")
+
+
 def test_an_unreadable_summary_is_rebuilt(served):
     first = harness.ask("agent", "one")
     summary = jobs.jobs_dir() / first.job / "summary.json"
