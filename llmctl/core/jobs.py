@@ -225,14 +225,20 @@ def run(job: Job, settings: HarnessEnv, *, detach: bool = False) -> AskResult:
             # harness sends its stderr to err.log instead, so it does not hold
             # the lock; a process it leaves behind still holding its output does
             # keep tee, and so the job, running until that process exits.
-            subprocess.run(
+            process = subprocess.Popen(
                 wrapped,
                 cwd=job.cwd,
                 env={**os.environ, **env},
                 stdout=subprocess.DEVNULL,
                 stderr=lock,
-                check=False,
             )
+        # Closing this copy of the lock leaves it held: the wrapper has its own.
+        with process:
+            try:
+                process.wait()
+            except BaseException:
+                process.kill()  # as subprocess.run does when it is interrupted
+                raise
     return result(job.id)
 
 
