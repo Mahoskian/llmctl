@@ -504,11 +504,11 @@ def busy_warnings(url: str) -> list[str]:
     if not others:
         return []
     named = f"job {others[0]} is" if len(others) == 1 else f"jobs {', '.join(others)} are"
-    # One slot because llmctl starts llama-server with --parallel 1.
+    # The server may not be one llmctl started (--parallel 1), so its slots are not known.
     return [
-        f"{named} still running on this server, which has one slot: the jobs take turns, "
-        "and each turn re-evaluates the prompt another job's turn pushed out of the cache, "
-        "so all of them run slower"
+        f"{named} still running on this server, so all of them run slower: jobs that share "
+        "a slot (a server llmctl starts has one) take turns, and each turn re-evaluates "
+        "the prompt another job's turn pushed out of the cache"
     ]
 
 

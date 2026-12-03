@@ -174,7 +174,7 @@ def test_ask_warns_while_another_task_is_running_on_the_server(served):
         assert second.state == "done"
         [warning] = second.warnings
         assert warning.startswith(f"job {first.job} (agent) is still running on this server")
-        assert "one slot" in warning and "re-evaluates the prompt" in warning
+        assert "share a slot" in warning and "re-evaluates the prompt" in warning
         assert harness.result(second.job).warnings == []  # said as it started, not kept
 
         third = harness.ask("agent", "SLOW too", detach=True)

@@ -110,9 +110,9 @@ prints) unless its `[harnesses.<name>]` table sets `output = "text"`, which take
 the whole output as the answer. Any other value is read as text.
 
 `harness ask` warns when another job is still running on the same server, and
-names it: the server has one slot, so the jobs take turns, and each turn
-re-evaluates the prompt the other's turn pushed out of the cache. The warning is
-in the result's `warnings` under `--json`.
+names it: jobs that share a slot (a server llmctl starts has one) take turns, and
+each turn re-evaluates the prompt the other's turn pushed out of the cache. The
+warning is in the result's `warnings` under `--json`.
 
 ## Development
 
