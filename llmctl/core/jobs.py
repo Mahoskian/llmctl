@@ -339,31 +339,35 @@ def result(job_id: str) -> AskResult:
     # already over here has its exit code there, or never wrote one; asked after
     # the read, a job that ends normally in between would look killed. And the
     # exit code comes before tee has copied the last of the output, so only a job
-    # over before the read has all of its output read.
+    # over before the read has all of its output read: one not over that has no
+    # answer yet is still running, not failed, or `result --wait` would stop on it.
     session = TmuxSession(name=job.tmux_session) if job.tmux_session else None
     in_tmux = session is not None and session.exists()
     over = not in_tmux and not _held(job_id)
     try:
-        out.exit_code = int((folder / "exit").read_text().strip())
+        exit_code = int((folder / "exit").read_text().strip())
     except (OSError, ValueError):
-        out.exit_code = None
+        exit_code = None
 
-    if out.exit_code is None:
-        if not over:
-            out.tmux_session = job.tmux_session if in_tmux else None
-            events = _events(out.output_path)
-            said = [text for e in events if e.get("type") == "assistant" and (text := _text(e))]
-            out.detail = f"{len(events)} events so far" + (
-                f"; last: {said[-1][:200]}" if said else ""
-            )
-        else:
-            out.state = "lost"
-            out.detail = (
-                "it ended without reporting an exit code (killed, or the machine restarted)"
-            )
+    if exit_code is None and over:
+        out.state = "lost"
+        out.detail = "it ended without reporting an exit code (killed, or the machine restarted)"
         return out
-
     events = _events(out.output_path)
+    if exit_code is not None:
+        ended = _ended(out.model_copy(update={"exit_code": exit_code}), events)
+        if over:
+            _keep_summary(job_id, ended)
+        if ended.ok or over:
+            return ended
+    out.tmux_session = job.tmux_session if in_tmux else None
+    said = [text for e in events if e.get("type") == "assistant" and (text := _text(e))]
+    out.detail = f"{len(events)} events so far" + (f"; last: {said[-1][:200]}" if said else "")
+    return out
+
+
+def _ended(out: AskResult, events: list[dict[str, Any]]) -> AskResult:
+    """`out` filled in from the output of a job that has written its exit code."""
     final = next((e for e in reversed(events) if e.get("type") == "result"), None)
     if final is not None:
         out.answer = final.get("result") if isinstance(final.get("result"), str) else None
@@ -384,9 +388,9 @@ def result(job_id: str) -> AskResult:
         out.answer, out.ok = text or None, bool(text)
     out.state = "done" if out.ok else "failed"
     if not out.ok:
-        out.detail = _tail(folder / "err.log") or f"exit code {out.exit_code}, no answer"
-    if over:
-        _keep_summary(job_id, out)
+        out.detail = (
+            _tail(out.output_path.parent / "err.log") or f"exit code {out.exit_code}, no answer"
+        )
     return out
 
 

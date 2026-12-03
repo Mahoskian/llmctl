@@ -298,13 +298,51 @@ def test_a_task_that_ends_while_it_is_read_is_not_summarised_from_half_its_outpu
         return events
 
     monkeypatch.setattr(jobs, "_events", tee_finishes_during_the_read)
-    assert harness.result("ending").state == "failed"  # what the output said so far
+    assert harness.result("ending").state == "running"  # no answer yet, and not over
     assert not (folder / "summary.json").exists()
     monkeypatch.setattr(jobs, "_events", read)
     assert (harness.result("ending").state, harness.result("ending").answer) == (
         "done",
         "an answer",
     )
+    assert (folder / "summary.json").exists()
+
+
+@pytest.mark.parametrize("detached", [True, False], ids=["tmux", "lock"])
+@pytest.mark.parametrize(("exit_code", "ends_as"), [(0, "done"), (3, "failed")])
+def test_a_task_whose_output_is_still_being_copied_is_running_until_it_is_over(
+    monkeypatch, detached, exit_code, ends_as
+):
+    # The wrapper has written its exit code, but tee has not yet copied the answer and
+    # its session (or lock) is still up: `result --wait` must wait for the rest.
+    folder = _job_folder(
+        "copying", tmux_session="copying-session" if detached else None, exit_code=exit_code
+    )
+    (folder / "out.jsonl").write_text(json.dumps({"type": "system", "subtype": "init"}) + "\n")
+    asked = 0
+
+    def tee_ends_at_the_third_question(*_):
+        nonlocal asked
+        asked += 1
+        if asked == 3:
+            with open(folder / "out.jsonl", "a") as out:
+                out.write(json.dumps({"type": "result", "result": "an answer"}) + "\n")
+        return asked < 3
+
+    if detached:
+        monkeypatch.setattr(TmuxSession, "exists", tee_ends_at_the_third_question)
+        monkeypatch.setattr(jobs, "_held", lambda _: False)
+    else:
+        monkeypatch.setattr(jobs, "_held", tee_ends_at_the_third_question)
+    first = harness.result("copying")
+    assert (first.state, first.exit_code, first.detail) == ("running", None, "1 events so far")
+    assert first.tmux_session == ("copying-session" if detached else None)
+    assert not (folder / "summary.json").exists()
+
+    monkeypatch.setattr(harness.time, "sleep", lambda _: None)
+    waited = runner.invoke(app, ["harness", "result", "copying", "--wait", "--json"])
+    assert (json.loads(waited.stdout)["state"], waited.exit_code) == (ends_as, int(exit_code != 0))
+    assert asked == 3
     assert (folder / "summary.json").exists()
 
 
