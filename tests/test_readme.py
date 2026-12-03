@@ -42,3 +42,13 @@ def test_the_streaming_options_are_the_ones_the_readme_names(machine_interface):
     options = {path: stream["option"] for path, stream in machine_interface["streams"].items()}
     assert options == {"harness ask": "--stream", "harness result": "--follow"}
     assert "`harness ask --stream` and `harness result --follow` print JSON lines" in README
+
+
+def test_the_gpu_fields_the_readme_names_are_in_the_status_schema(machine_interface):
+    status = machine_interface["commands"]["status"]["$defs"]
+    for field in ("gpu_used_mib", "gpu_total_mib", "gpus", "vram_mib"):
+        assert f"`resources.{field}`" in README
+        assert field in status["Resources"]["properties"]
+    card = "(`index`, `name`, `used_mib`, `total_mib`)"
+    assert card in README
+    assert list(status["GpuCard"]["properties"]) == ["index", "name", "used_mib", "total_mib"]

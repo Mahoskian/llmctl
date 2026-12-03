@@ -3,15 +3,19 @@
 from __future__ import annotations
 
 import json
+import os
 import shutil
+import subprocess
+import sys
 
 import pytest
 from typer.testing import CliRunner
 
 from llmctl.cli import app
 from llmctl.commands import bench, harness, model, start, status
-from llmctl.core import gpu, toolcheck
+from llmctl.core import config, gpu, toolcheck
 from llmctl.core import library as core_library
+from llmctl.core.controller import Controller
 from llmctl.core.models import BenchResult, HarnessEnv, LlmctlError
 
 needs_tmux = pytest.mark.skipif(shutil.which("tmux") is None, reason="tmux is not installed")
@@ -170,10 +174,233 @@ def test_status_reports_memory_of_the_server(fake):
     assert resources.ram_mib and resources.ram_mib > 0
 
 
+FAKE_NVIDIA_SMI = '''#!{python}
+"""Pretends to be nvidia-smi: prints what the test recorded for each query."""
+import sys
+
+replies = {replies!r}
+failing = {failing!r}
+code = {code}
+for arg in sys.argv[1:]:
+    # surrogateescape lets a reply carry a byte that is not UTF-8, as a real name can.
+    sys.stdout.buffer.write(replies.get(arg, "").encode("utf-8", "surrogateescape"))
+    if arg in failing:
+        code = 255
+sys.exit(code)
+'''
+
+GPUS = "--query-gpu=name,memory.used,memory.total"
+APPS = "--query-compute-apps=pid,name,used_memory"
+
+
+def two_cards(server_pid: int) -> dict[str, str]:
+    """What nvidia-smi prints on a two-card machine where the server spans both cards."""
+    server = f"{server_pid}, /opt/llama.cpp/build/bin/llama-server"
+    return {
+        GPUS: "NVIDIA GeForce RTX 4090, 20512, 24564\nNVIDIA GeForce RTX 3090, 9310, 24576\n",
+        APPS: f"{server}, 18944\n{server}, 8200\n777, /usr/lib/xorg/Xorg, 412\n",
+    }
+
+
+@pytest.fixture
+def nvidia_smi(tmp_path, monkeypatch):
+    """Puts a stand-in nvidia-smi first on PATH; call it with the replies to give."""
+    folder = tmp_path / "nvidia-bin"
+    folder.mkdir()
+    monkeypatch.setenv("PATH", f"{folder}{os.pathsep}{os.environ['PATH']}")
+
+    def install(replies: dict[str, str], code: int = 0, failing: tuple[str, ...] = ()) -> None:
+        """`code` is the exit status of every call; a query in `failing` exits 255."""
+        script = folder / "nvidia-smi"
+        script.write_text(
+            FAKE_NVIDIA_SMI.format(
+                python=sys.executable, replies=replies, failing=failing, code=code
+            )
+        )
+        script.chmod(0o755)
+
+    return install
+
+
+def test_gpu_info_reads_every_card(nvidia_smi):
+    nvidia_smi(two_cards(4242))
+    card = gpu.info()
+    assert [(c.index, c.name, c.used_mib, c.total_mib) for c in card.cards] == [
+        (0, "NVIDIA GeForce RTX 4090", 20512, 24564),
+        (1, "NVIDIA GeForce RTX 3090", 9310, 24576),
+    ]
+    assert (card.used_mib, card.total_mib) == (20512 + 9310, 24564 + 24576)
+    # The server has a row on each card: one entry, with the memory of both.
+    assert [(p.pid, p.name, p.vram_mib) for p in card.processes] == [
+        (4242, "llama-server", 18944 + 8200),
+        (777, "Xorg", 412),
+    ]
+
+
+@pytest.mark.parametrize(
+    "second", ["[N/A], [N/A]", "[N/A], 24576", "9310, [N/A]"], ids=["both", "used", "total"]
+)
+def test_gpu_info_leaves_out_a_total_it_cannot_read_whole(nvidia_smi, second):
+    replies = two_cards(4242)
+    replies[GPUS] = f"NVIDIA GeForce RTX 4090, 20512, 24564\nNVIDIA GeForce RTX 3090, {second}\n"
+    nvidia_smi(replies)
+    assert gpu.info() is None
+
+
+NVML_ERROR = "Failed to initialize NVML: Unknown Error\n"
+
+
+@pytest.mark.parametrize("failure", ["exit", "timeout"])
+def test_gpu_info_leaves_out_what_it_read_when_the_process_query_fails(
+    nvidia_smi, monkeypatch, failure
+):
+    # Cards read and no process known would say that nothing else holds VRAM.
+    replies = two_cards(4242)
+    if failure == "exit":
+        replies[APPS] = NVML_ERROR
+        nvidia_smi(replies, failing=(APPS,))
+    else:
+        nvidia_smi(replies)
+        run = subprocess.run
+
+        def slow_apps(args, *rest, **kwargs):
+            if APPS in args:
+                raise subprocess.TimeoutExpired(args, 5)
+            return run(args, *rest, **kwargs)
+
+        monkeypatch.setattr(gpu.subprocess, "run", slow_apps)
+    assert gpu.info() is None
+
+
+def test_gpu_info_reads_a_process_name_that_is_not_utf8(nvidia_smi):
+    replies = two_cards(4242)
+    replies[APPS] = "4242, /opt/\udcffweird, 100\n"  # the byte 0xff
+    nvidia_smi(replies)
+    assert [(p.pid, p.name) for p in gpu.info().processes] == [(4242, "\ufffdweird")]
+
+
+def test_gpu_info_reads_cards_that_no_process_uses(nvidia_smi):
+    # An idle GPU: the process query succeeds with nothing to list, unlike when it fails.
+    replies = two_cards(4242)
+    replies[APPS] = ""
+    nvidia_smi(replies)
+    card = gpu.info()
+    assert [c.name for c in card.cards] == ["NVIDIA GeForce RTX 4090", "NVIDIA GeForce RTX 3090"]
+    assert card.processes == []
+
+
+@needs_tmux
+def test_status_totals_the_memory_of_every_card(fake, nvidia_smi):
+    start.run("good", timeout=20)
+    pid = Controller(config.load()).session.pid()
+    nvidia_smi(two_cards(pid))
+    resources = status.run().resources
+    assert (resources.gpu_used_mib, resources.gpu_total_mib) == (20512 + 9310, 24564 + 24576)
+    assert resources.vram_mib == 18944 + 8200
+    assert [(p.name, p.vram_mib) for p in resources.others] == [("Xorg", 412)]
+
+
+@needs_tmux
+def test_status_json_of_one_card_keeps_its_fields(fake, nvidia_smi):
+    start.run("good", timeout=20)
+    pid = Controller(config.load()).session.pid()
+    nvidia_smi(
+        {
+            GPUS: "NVIDIA GeForce RTX 5070 Ti, 4300, 16303\n",
+            APPS: f"{pid}, /opt/llama.cpp/build/bin/llama-server, 3900\n",
+        }
+    )
+    out = runner.invoke(app, ["status", "--json"])
+    assert out.exit_code == 0
+    resources = json.loads(out.stdout)["resources"]
+    assert (resources["gpu_used_mib"], resources["gpu_total_mib"]) == (4300, 16303)
+    assert (resources["vram_mib"], resources["others"]) == (3900, [])
+    assert resources["gpus"] == [
+        {"index": 0, "name": "NVIDIA GeForce RTX 5070 Ti", "used_mib": 4300, "total_mib": 16303}
+    ]
+    # The plain view of one card is as it was: no line per card.
+    plain = runner.invoke(app, ["status"]).stdout
+    assert "vram:    3.8 GB of 15.9 GB\n" in plain
+    assert "gpu 0:" not in plain
+
+
+@needs_tmux
+def test_status_shows_each_card_when_there_are_several(fake, nvidia_smi):
+    start.run("good", timeout=20)
+    nvidia_smi(two_cards(Controller(config.load()).session.pid()))
+    out = runner.invoke(app, ["status", "--json"])
+    assert out.exit_code == 0
+    cards = json.loads(out.stdout)["resources"]["gpus"]
+    assert [(c["index"], c["name"], c["used_mib"], c["total_mib"]) for c in cards] == [
+        (0, "NVIDIA GeForce RTX 4090", 20512, 24564),
+        (1, "NVIDIA GeForce RTX 3090", 9310, 24576),
+    ]
+    plain = runner.invoke(app, ["status"]).stdout
+    assert "vram:    26.5 GB of 48.0 GB\n" in plain
+    assert "gpu 0:   NVIDIA GeForce RTX 4090, 20.0 GB of 24.0 GB in use\n" in plain
+    assert "gpu 1:   NVIDIA GeForce RTX 3090, 9.1 GB of 24.0 GB in use\n" in plain
+
+
 def test_gpu_info_survives_a_missing_nvidia_smi(monkeypatch):
     monkeypatch.setattr("shutil.which", lambda _name: None)
     assert gpu.info() is None
     assert gpu.rss_mib(2**30) is None
+
+
+@pytest.mark.parametrize(
+    "error", [OSError("Permission denied"), subprocess.TimeoutExpired("nvidia-smi", 5)]
+)
+def test_gpu_info_survives_nvidia_smi_that_cannot_run(monkeypatch, error):
+    def run(*_args, **_kwargs):
+        raise error
+
+    monkeypatch.setattr(gpu.subprocess, "run", run)
+    assert gpu.info() is None
+
+
+NO_DRIVER = (
+    "NVIDIA-SMI has failed because it couldn't communicate with the NVIDIA driver. "
+    "Make sure that the latest NVIDIA driver is installed and running.\n"
+)
+
+
+@needs_tmux
+@pytest.mark.parametrize(
+    "nvidia",
+    [
+        "missing",
+        {"replies": {GPUS: NO_DRIVER, APPS: NO_DRIVER}, "code": 9},
+        {"replies": {GPUS: "No devices were found\n", APPS: ""}, "code": 6},
+        {"replies": {GPUS: "No devices were found\n", APPS: ""}, "code": 0},
+        {"replies": {**two_cards(1), APPS: NVML_ERROR}, "failing": (APPS,)},
+    ],
+    ids=["missing", "no-driver", "no-devices", "unparsable", "process-query-fails"],
+)
+def test_commands_work_without_gpu_figures(fake, nvidia_smi, monkeypatch, nvidia):
+    if nvidia == "missing":
+        which = shutil.which
+        monkeypatch.setattr(
+            gpu.shutil,
+            "which",
+            lambda name, *a, **k: None if name == "nvidia-smi" else which(name, *a, **k),
+        )
+    else:
+        nvidia_smi(**nvidia)
+    started = runner.invoke(app, ["start", "good", "--json"])
+    assert started.exit_code == 0
+    assert json.loads(started.stdout)["warnings"] == []
+    out = runner.invoke(app, ["status", "--json"])
+    assert out.exit_code == 0
+    resources = json.loads(out.stdout)["resources"]
+    assert resources["ram_mib"] > 0
+    memory = ("vram_mib", "gpu_used_mib", "gpu_total_mib", "gpus", "others")
+    assert [resources[key] for key in memory] == [None, None, None, [], []]
+    assert runner.invoke(app, ["status"]).exit_code == 0
+    benched = runner.invoke(app, ["bench", "run", "good", "--json"])
+    assert benched.exit_code == 0
+    result = json.loads(benched.stdout)
+    assert (result["vram_mib"], result["other_vram_mib"]) == (None, None)
+    assert runner.invoke(app, ["bench", "history"]).exit_code == 0
 
 
 def test_gpu_info_parses_nvidia_smi(monkeypatch):
@@ -195,12 +422,10 @@ def test_gpu_info_parses_nvidia_smi(monkeypatch):
 
 @needs_tmux
 def test_start_warns_when_something_else_holds_vram(fake, monkeypatch):
-    from llmctl.core.models import GpuInfo, GpuProcess
+    from llmctl.core.models import GpuCard, GpuInfo, GpuProcess
 
     card = GpuInfo(
-        name="gpu",
-        used_mib=3000,
-        total_mib=16000,
+        cards=[GpuCard(index=0, name="gpu", used_mib=3000, total_mib=16000)],
         processes=[GpuProcess(pid=1, name="Terraria.bin.x86_64", vram_mib=2333)],
     )
     monkeypatch.setattr(gpu, "info", lambda: card)

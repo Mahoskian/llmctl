@@ -103,6 +103,7 @@ class Controller:
         card = gpu.info()
         if card is not None:
             result.gpu_used_mib, result.gpu_total_mib = card.used_mib, card.total_mib
+            result.gpus = card.cards
             mine = [p for p in card.processes if p.pid == pid]
             result.vram_mib = mine[0].vram_mib if mine else None
             result.others = [p for p in card.processes if p.pid != pid]

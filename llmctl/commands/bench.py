@@ -82,7 +82,8 @@ def run(
             result.tool_call_ok, result.tool_call_detail = check.ok, check.detail
         if resources := controller.resources():
             result.ram_mib, result.vram_mib = resources.ram_mib, resources.vram_mib
-            result.other_vram_mib = sum(p.vram_mib for p in resources.others)
+            if resources.gpu_total_mib is not None:  # else the others are unknown, not none
+                result.other_vram_mib = sum(p.vram_mib for p in resources.others)
         elif card := gpu.info():
             result.other_vram_mib = sum(p.vram_mib for p in card.processes)
     finally:
