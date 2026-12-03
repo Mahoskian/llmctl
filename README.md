@@ -32,7 +32,8 @@ is more than one. In `status --json`, `resources.gpu_used_mib` and
 `resources.gpu_total_mib` are the totals over the cards, `resources.gpus` lists each
 card (`index`, `name`, `used_mib`, `total_mib`), and `resources.vram_mib` is what the
 server holds on all of them. Without `nvidia-smi`, or when it fails, these are null
-and `gpus` is empty; no command fails for it.
+and `gpus` is empty, as are `vram_mib` and `other_vram_mib` in `bench run --json`;
+no command fails for it.
 
 **Models**
 

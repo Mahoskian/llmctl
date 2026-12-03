@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 import shutil
+import subprocess
 import sys
 
 import pytest
@@ -289,6 +290,61 @@ def test_gpu_info_survives_a_missing_nvidia_smi(monkeypatch):
     monkeypatch.setattr("shutil.which", lambda _name: None)
     assert gpu.info() is None
     assert gpu.rss_mib(2**30) is None
+
+
+@pytest.mark.parametrize(
+    "error", [OSError("Permission denied"), subprocess.TimeoutExpired("nvidia-smi", 5)]
+)
+def test_gpu_info_survives_nvidia_smi_that_cannot_run(monkeypatch, error):
+    def run(*_args, **_kwargs):
+        raise error
+
+    monkeypatch.setattr(gpu.subprocess, "run", run)
+    assert gpu.info() is None
+
+
+NO_DRIVER = (
+    "NVIDIA-SMI has failed because it couldn't communicate with the NVIDIA driver. "
+    "Make sure that the latest NVIDIA driver is installed and running.\n"
+)
+
+
+@needs_tmux
+@pytest.mark.parametrize(
+    "nvidia",
+    [
+        "missing",
+        {"replies": {GPUS: NO_DRIVER, APPS: NO_DRIVER}, "code": 9},
+        {"replies": {GPUS: "No devices were found\n", APPS: ""}, "code": 6},
+        {"replies": {GPUS: "No devices were found\n", APPS: ""}, "code": 0},
+    ],
+    ids=["missing", "no-driver", "no-devices", "unparsable"],
+)
+def test_commands_work_without_gpu_figures(fake, nvidia_smi, monkeypatch, nvidia):
+    if nvidia == "missing":
+        which = shutil.which
+        monkeypatch.setattr(
+            gpu.shutil,
+            "which",
+            lambda name, *a, **k: None if name == "nvidia-smi" else which(name, *a, **k),
+        )
+    else:
+        nvidia_smi(**nvidia)
+    started = runner.invoke(app, ["start", "good", "--json"])
+    assert started.exit_code == 0
+    assert json.loads(started.stdout)["warnings"] == []
+    out = runner.invoke(app, ["status", "--json"])
+    assert out.exit_code == 0
+    resources = json.loads(out.stdout)["resources"]
+    assert resources["ram_mib"] > 0
+    memory = ("vram_mib", "gpu_used_mib", "gpu_total_mib", "gpus", "others")
+    assert [resources[key] for key in memory] == [None, None, None, [], []]
+    assert runner.invoke(app, ["status"]).exit_code == 0
+    benched = runner.invoke(app, ["bench", "run", "good", "--json"])
+    assert benched.exit_code == 0
+    result = json.loads(benched.stdout)
+    assert (result["vram_mib"], result["other_vram_mib"]) == (None, None)
+    assert runner.invoke(app, ["bench", "history"]).exit_code == 0
 
 
 def test_gpu_info_parses_nvidia_smi(monkeypatch):
