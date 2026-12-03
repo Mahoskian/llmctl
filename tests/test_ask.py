@@ -2,9 +2,14 @@
 
 from __future__ import annotations
 
+import contextlib
 import fcntl
 import json
+import os
 import shutil
+import signal
+import subprocess
+import sys
 import time
 from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime, timedelta
@@ -175,6 +180,63 @@ def test_foreground_task_in_flight_is_running_not_lost(tmp_path, capsys):
     views.show_ask(current)
     shown = capsys.readouterr().out
     assert "running" in shown and "tmux attach" not in shown  # there is no session to watch
+
+
+RUN_IN_ANOTHER_LLMCTL = """
+import sys
+from datetime import UTC, datetime
+from llmctl.core import jobs
+from llmctl.core.models import HarnessEnv
+
+job = jobs.Job(id="killed", harness="agent", prompt="wait", cwd=sys.argv[1],
+               command=sys.argv[2:], started_at=datetime.now(UTC))
+jobs.run(job, HarnessEnv(url="http://127.0.0.1:1/v1", model="m", variables={}))
+"""
+
+
+def _wait_until(condition, timeout: float = 10) -> None:
+    deadline = time.monotonic() + timeout
+    while not condition():
+        assert time.monotonic() < deadline, "timed out"
+        time.sleep(0.02)
+
+
+def test_a_foreground_task_outlives_the_llmctl_that_started_it(tmp_path):
+    go = tmp_path / "go"
+    wait = ["sh", "-c", 'while [ ! -e "$0" ]; do sleep 0.05; done; echo finished', str(go)]
+    llmctl = subprocess.Popen([sys.executable, "-c", RUN_IN_ANOTHER_LLMCTL, str(tmp_path), *wait])
+    try:
+        _wait_until(lambda: (jobs.jobs_dir() / "killed" / "job.json").exists())
+        llmctl.kill()  # SIGKILL: no chance to clean up, and no core dump
+        llmctl.wait()
+        assert jobs.result("killed").state == "running"  # the harness still runs
+    finally:
+        go.touch()
+    _wait_until(lambda: jobs.result("killed").state != "running")
+    assert (jobs.result("killed").state, jobs.result("killed").answer) == ("done", "finished")
+    assert (jobs.jobs_dir() / "killed" / "summary.json").exists()
+
+
+def test_a_process_the_harness_leaves_behind_does_not_keep_the_task_running(tmp_path):
+    # Like an agent that starts a dev server: its output goes elsewhere, and it outlives the task.
+    pid_file = tmp_path / "pid"
+    leave = ["sh", "-c", 'sleep 30 >/dev/null 2>&1 & echo $! >"$0"; echo started', str(pid_file)]
+    job = jobs.Job(
+        id="leaves",
+        harness="agent",
+        prompt="serve",
+        cwd=str(tmp_path),
+        command=leave,
+        started_at=datetime.now(UTC),
+    )
+    settings = HarnessEnv(url="http://127.0.0.1:1/v1", model="m", variables={})
+    try:
+        finished = jobs.run(job, settings)
+    finally:
+        with contextlib.suppress(OSError, ValueError):
+            os.kill(int(pid_file.read_text()), signal.SIGTERM)
+    assert (finished.state, finished.answer) == ("done", "started")
+    assert (jobs.jobs_dir() / job.id / "summary.json").exists()
 
 
 def test_a_finished_task_is_summarised_and_its_output_not_read_again(served, monkeypatch):

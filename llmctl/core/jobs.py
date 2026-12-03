@@ -187,15 +187,17 @@ def run(job: Job, settings: HarnessEnv, *, detach: bool = False) -> AskResult:
         with open(_dir(job.id) / LOCK, "w") as lock:
             fcntl.flock(lock, fcntl.LOCK_EX)
             _save(job)
-            # The wrapper inherits the lock, so it stays held for as long as the
-            # harness and tee run, even if this process is killed first.
+            # The lock is the wrapper's stderr, so sh and tee hold it until the
+            # output is all written, even if this process is killed first. The
+            # harness sends its stderr to err.log instead, so a process it leaves
+            # behind does not keep the job looking like it runs.
             subprocess.run(
                 wrapped,
                 cwd=job.cwd,
                 env={**os.environ, **env},
                 stdout=subprocess.DEVNULL,
+                stderr=lock,
                 check=False,
-                pass_fds=(lock.fileno(),),
             )
     return result(job.id)
 
