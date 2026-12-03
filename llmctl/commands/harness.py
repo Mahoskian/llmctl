@@ -53,6 +53,9 @@ app.add_typer(jobs_app, name="jobs")
 # Everything after the first positional belongs to the harness, flags included.
 PASS_THROUGH = {"allow_interspersed_args": False, "ignore_unknown_options": True}
 
+# About 270 years; much more and the cut-off date falls before the year 1.
+PRUNE_MAX_DAYS = 100_000
+
 
 def env(*, host: str | None = None, port: int | None = None) -> HarnessEnv:
     """The variables an OpenAI-compatible tool needs to talk to the server."""
@@ -171,8 +174,8 @@ def job_list(limit: int = 20) -> JobList:
 
 def job_prune(days: int = 30) -> JobPrune:
     """Remove finished tasks started more than `days` days ago; running ones stay."""
-    if days < 1:
-        raise LlmctlError(f"days must be 1 or more, not {days}")
+    if not 1 <= days <= PRUNE_MAX_DAYS:
+        raise LlmctlError(f"days must be from 1 to {PRUNE_MAX_DAYS}, not {days}")
     return jobs.prune(timedelta(days=days))
 
 
@@ -302,7 +305,11 @@ def jobs_command(
 @jobs_app.command("prune")
 def jobs_prune_command(
     days: int = typer.Option(
-        30, "--days", min=1, help="Remove finished tasks started more than this many days ago."
+        30,
+        "--days",
+        min=1,
+        max=PRUNE_MAX_DAYS,
+        help="Remove finished tasks started more than this many days ago.",
     ),
     as_json: bool = typer.Option(False, "--json", help="Machine-readable output."),
 ) -> None:

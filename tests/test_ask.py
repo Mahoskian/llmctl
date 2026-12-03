@@ -375,8 +375,11 @@ def test_prune_removes_old_finished_tasks_and_keeps_running_and_recent_ones(serv
     ]
     assert harness.job_prune(days=1).removed == ["newdone", "oldfore"]  # the run has ended
     assert harness.job_prune(days=1).removed == []
-    with pytest.raises(LlmctlError, match="1 or more"):
+    with pytest.raises(LlmctlError, match="from 1 to 100000, not 0"):
         harness.job_prune(days=0)
+    with pytest.raises(LlmctlError, match="from 1 to 100000, not 100001"):
+        harness.job_prune(days=100_001)
+    assert harness.job_prune(days=100_000).removed == []  # the largest still works
 
 
 def test_cli_jobs_prune(served):
@@ -397,8 +400,10 @@ def test_cli_jobs_prune(served):
     out = runner.invoke(app, ["harness", "jobs", "prune"])
     assert out.exit_code == 0 and "Nothing to prune" in out.stdout
 
-    out = runner.invoke(app, ["harness", "jobs", "prune", "--days", "0"])
-    assert out.exit_code == 2  # a usage error, from typer
+    for days in ("0", "1000000", "99999999999"):
+        out = runner.invoke(app, ["harness", "jobs", "prune", "--days", days, "--json"])
+        assert out.exit_code == 2, out.output  # a usage error from typer, not a traceback
+        assert "Invalid value for '--days'" in out.output
 
 
 def test_jobs_lists_newest_first(served):
