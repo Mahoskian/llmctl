@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import json
+import os
 import shutil
+from pathlib import Path
 
 import pytest
 from typer.testing import CliRunner
@@ -511,3 +513,106 @@ def test_harness_add_cli_passes_flags_into_the_command():
     assert out.exit_code == 0, out.output
     mine = next(h for h in harness.list_().harnesses if h.name == "mine")
     assert mine.command == ["my-agent", "--url", "{url}", "-m", "{model}"]
+
+
+# ------------------------------------------------------ editing the config by hand
+
+HAND_WRITTEN = """\
+# My setup.
+server = "/bin/true"  # a stand-in
+port = 8080
+
+[models.first]   # the everyday one
+file = "{file}"
+args = ["--temp", "1.0"]  # why: steadier answers
+
+[models.big]
+ctx = 131072  # long documents
+file = "{file}"
+
+# Agents I use.
+[harnesses.mine]
+command = ["sh", "-c", "echo {{url}}"]
+"""
+
+
+def test_config_edits_keep_comments_and_neighbouring_tables(gguf_dir, tmp_path):
+    file = gguf_dir / "Org" / "Cool-Model-GGUF" / "Cool-Model-Q4_K_M.gguf"
+    cfg = tmp_path / "config" / "llmctl" / "config.toml"
+    original = HAND_WRITTEN.format(file=tmp_path / "other.gguf")
+    cfg.write_text(original)
+
+    model.add(file, name="cool")
+    harness.add("theirs", ["sh"])
+    text = cfg.read_text()
+    assert text.startswith(original)  # everything before the additions is as it was
+    assert [m.name for m in model.list_().models] == ["first", "big", "cool"]
+    assert "theirs" in {h.name for h in harness.list_().harnesses}
+
+    model.remove("cool")
+    harness.remove("theirs")
+    assert cfg.read_text() == original
+
+    model.remove("first")  # a header with a comment after it
+    head, _, tail = original.partition("[models.first]")
+    assert cfg.read_text() == head + tail[tail.index("[models.big]") :]
+
+
+def test_config_edits_work_on_inline_tables_and_dotted_keys(gguf_dir, tmp_path):
+    file = gguf_dir / "Org" / "Cool-Model-GGUF" / "Cool-Model-Q4_K_M.gguf"
+    cfg = tmp_path / "config" / "llmctl" / "config.toml"
+    cfg.write_text(
+        'server = "/bin/true"\n'
+        f'models = {{ first = {{ file = "{tmp_path / "a.gguf"}" }} }}\n'
+        "\n"
+        "[harnesses]\n"
+        'mine.command = ["sh"]  # dotted\n'
+    )
+    model.add(file, name="cool")
+    harness.add("theirs", ["sh"])
+    assert [m.name for m in model.list_().models] == ["first", "cool"]
+    assert {"mine", "theirs"} <= {h.name for h in harness.list_().harnesses}
+
+    model.remove("first")
+    harness.remove("mine")
+    assert [m.name for m in model.list_().models] == ["cool"]
+    assert "mine" not in {h.name for h in harness.list_().harnesses}
+    assert "theirs" in {h.name for h in harness.list_().harnesses}
+
+
+def test_config_edits_work_on_split_tables_and_a_missing_final_newline(gguf_dir, tmp_path):
+    file = gguf_dir / "Org" / "Cool-Model-GGUF" / "Cool-Model-Q4_K_M.gguf"
+    cfg = tmp_path / "config" / "llmctl" / "config.toml"
+    original = (
+        'server = "/bin/true"\n'
+        "\n"
+        f'[models.first]\nfile = "{tmp_path / "a.gguf"}"\n'
+        "\n"
+        '[harnesses.mine]\ncommand = ["sh"]\n'
+        "\n"
+        f'[models.second]\nfile = "{tmp_path / "b.gguf"}"'  # no newline at the end
+    )
+    cfg.write_text(original)
+    model.add(file, name="cool")
+    assert cfg.read_text().startswith(original + "\n\n[models.cool]\n")
+    assert [m.name for m in model.list_().models] == ["first", "second", "cool"]
+
+    model.remove("second")
+    model.remove("cool")
+    assert cfg.read_text() == original.partition("\n\n[models.second]")[0] + "\n"
+
+
+def test_a_config_edit_that_cannot_be_written_leaves_the_file_alone(tmp_path):
+    try:
+        folder = tmp_path / "models"
+        folder.mkdir()
+        file = Path(os.fsdecode(bytes(folder) + b"/bad\xffname.gguf"))
+        file.write_text("x")
+    except OSError:
+        pytest.skip("this file system needs UTF-8 file names")
+    cfg = tmp_path / "config" / "llmctl" / "config.toml"
+    before = cfg.read_text()
+    with pytest.raises(LlmctlError, match="UTF-8") as caught:
+        model.add(file, name="bad")
+    assert caught.value.code == "invalid_argument"
+    assert cfg.read_text() == before
