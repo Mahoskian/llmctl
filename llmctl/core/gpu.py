@@ -38,7 +38,8 @@ def info() -> GpuInfo | None:
     """Every NVIDIA card's memory and who holds it, or None without one.
 
     None too when nvidia-smi fails or cannot read a card's memory: a total that left a
-    card out would look like the whole machine.
+    card out would look like the whole machine, and cards without their processes would
+    say that nothing else holds VRAM.
     """
     cards = []
     # nvidia-smi lists the cards in the order of their index.
@@ -48,9 +49,11 @@ def info() -> GpuInfo | None:
         cards.append(GpuCard(index=index, name=row[0], used_mib=int(row[1]), total_mib=int(row[2])))
     if not cards:
         return None
+    if (rows := _query("--query-compute-apps=pid,name,used_memory")) is None:
+        return None
     # A process on several cards has a row on each: one entry for it, with their sum.
     processes: dict[int, GpuProcess] = {}
-    for row in _query("--query-compute-apps=pid,name,used_memory") or []:
+    for row in rows:
         if len(row) < 3 or (pid := _int(row[0])) is None:
             continue
         vram = _int(row[2]) or 0

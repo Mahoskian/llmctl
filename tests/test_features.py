@@ -179,9 +179,13 @@ FAKE_NVIDIA_SMI = '''#!{python}
 import sys
 
 replies = {replies!r}
+failing = {failing!r}
+code = {code}
 for arg in sys.argv[1:]:
     sys.stdout.write(replies.get(arg, ""))
-sys.exit({code})
+    if arg in failing:
+        code = 255
+sys.exit(code)
 '''
 
 GPUS = "--query-gpu=name,memory.used,memory.total"
@@ -204,9 +208,14 @@ def nvidia_smi(tmp_path, monkeypatch):
     folder.mkdir()
     monkeypatch.setenv("PATH", f"{folder}{os.pathsep}{os.environ['PATH']}")
 
-    def install(replies: dict[str, str], code: int = 0) -> None:
+    def install(replies: dict[str, str], code: int = 0, failing: tuple[str, ...] = ()) -> None:
+        """`code` is the exit status of every call; a query in `failing` exits 255."""
         script = folder / "nvidia-smi"
-        script.write_text(FAKE_NVIDIA_SMI.format(python=sys.executable, replies=replies, code=code))
+        script.write_text(
+            FAKE_NVIDIA_SMI.format(
+                python=sys.executable, replies=replies, failing=failing, code=code
+            )
+        )
         script.chmod(0o755)
 
     return install
@@ -231,6 +240,31 @@ def test_gpu_info_leaves_out_a_total_it_cannot_read_whole(nvidia_smi):
     replies = two_cards(4242)
     replies[GPUS] = "NVIDIA GeForce RTX 4090, 20512, 24564\nNVIDIA GeForce RTX 3090, [N/A], [N/A]\n"
     nvidia_smi(replies)
+    assert gpu.info() is None
+
+
+NVML_ERROR = "Failed to initialize NVML: Unknown Error\n"
+
+
+@pytest.mark.parametrize("failure", ["exit", "timeout"])
+def test_gpu_info_leaves_out_what_it_read_when_the_process_query_fails(
+    nvidia_smi, monkeypatch, failure
+):
+    # Cards read and no process known would say that nothing else holds VRAM.
+    replies = two_cards(4242)
+    if failure == "exit":
+        replies[APPS] = NVML_ERROR
+        nvidia_smi(replies, failing=(APPS,))
+    else:
+        nvidia_smi(replies)
+        run = subprocess.run
+
+        def slow_apps(args, *rest, **kwargs):
+            if APPS in args:
+                raise subprocess.TimeoutExpired(args, 5)
+            return run(args, *rest, **kwargs)
+
+        monkeypatch.setattr(gpu.subprocess, "run", slow_apps)
     assert gpu.info() is None
 
 
@@ -317,8 +351,9 @@ NO_DRIVER = (
         {"replies": {GPUS: NO_DRIVER, APPS: NO_DRIVER}, "code": 9},
         {"replies": {GPUS: "No devices were found\n", APPS: ""}, "code": 6},
         {"replies": {GPUS: "No devices were found\n", APPS: ""}, "code": 0},
+        {"replies": {**two_cards(1), APPS: NVML_ERROR}, "failing": (APPS,)},
     ],
-    ids=["missing", "no-driver", "no-devices", "unparsable"],
+    ids=["missing", "no-driver", "no-devices", "unparsable", "process-query-fails"],
 )
 def test_commands_work_without_gpu_figures(fake, nvidia_smi, monkeypatch, nvidia):
     if nvidia == "missing":
