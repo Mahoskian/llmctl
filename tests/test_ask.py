@@ -24,7 +24,7 @@ from llmctl.commands import harness, start, status
 from llmctl.core import config, jobs
 from llmctl.core.errors import ErrorCode
 from llmctl.core.models import AskResult, HarnessEnv, LlmctlError
-from llmctl.core.tmux import TmuxServer
+from llmctl.core.tmux import TmuxServer, TmuxSession
 from llmctl.ui import views
 
 pytestmark = pytest.mark.skipif(shutil.which("tmux") is None, reason="tmux is not installed")
@@ -454,6 +454,22 @@ def test_prune_keeps_a_detached_task_when_a_new_tmux_server_took_its_socket_path
         _private_tmux(sock, "kill-server")
         with contextlib.suppress(ProcessLookupError, ValueError):
             os.kill(int(first), signal.SIGTERM)  # the job's server, now out of reach
+
+
+def test_a_session_named_with_a_space_is_found_on_its_tmux_server(tmp_path):
+    sock = tmp_path / "default"
+    job = TmuxSession(name="my llm-job-x")  # from a config session "my llm"
+    for name in ("my llm", job.name):
+        _private_tmux(sock, "new-session", "-d", "-s", name, "sleep 120")
+    try:
+        shown = _private_tmux(sock, "display-message", "-p", "#{pid} #{start_time}").stdout
+        pid, since = shown.split()
+        server = TmuxServer(socket=str(sock), pid=int(pid), started=int(since))
+        assert not job.missing_from(server)
+        _private_tmux(sock, "kill-session", "-t", f"={job.name}")
+        assert job.missing_from(server)  # and the server's session "my llm" read right
+    finally:
+        _private_tmux(sock, "kill-server")
 
 
 def test_prune_takes_a_detached_task_started_before_its_machine_last_booted_as_over(
