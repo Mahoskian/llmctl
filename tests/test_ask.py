@@ -22,6 +22,7 @@ from llmctl.cli import app
 from llmctl.commands import harness, start, status
 from llmctl.core import config, jobs
 from llmctl.core.models import AskResult, HarnessEnv, LlmctlError
+from llmctl.core.tmux import TmuxServer
 from llmctl.ui import views
 
 pytestmark = pytest.mark.skipif(shutil.which("tmux") is None, reason="tmux is not installed")
@@ -29,7 +30,12 @@ runner = CliRunner()
 
 
 def _job_folder(
-    job_id: str, *, days_ago: float = 0, exit_code: int | None = None, tmux_session=None
+    job_id: str,
+    *,
+    days_ago: float = 0,
+    exit_code: int | None = None,
+    tmux_session=None,
+    tmux_server=None,
 ) -> Path:
     """A job's folder as a run leaves it, for a job started `days_ago` days back."""
     folder = jobs.jobs_dir() / job_id
@@ -43,6 +49,7 @@ def _job_folder(
         started_at=datetime.now(UTC) - timedelta(days=days_ago),
         detached=tmux_session is not None,
         tmux_session=tmux_session,
+        tmux_server=tmux_server,
     )
     (folder / "job.json").write_text(job.model_dump_json())
     (folder / "out.jsonl").write_text(json.dumps({"type": "result", "result": "an answer"}) + "\n")
@@ -342,7 +349,8 @@ def test_a_summary_points_at_the_output_where_the_state_dir_is_now(served, tmp_p
 
 
 def test_prune_without_tmux_keeps_detached_tasks_it_cannot_see(tmp_path, monkeypatch):
-    _job_folder("detrun", days_ago=40, tmux_session="llmctl-job-detrun")  # maybe running
+    server = TmuxServer(socket=str(tmp_path / "default"), pid=1, started=1)
+    _job_folder("detrun", days_ago=40, tmux_session="llmctl-job-detrun", tmux_server=server)
     _job_folder("detdone", days_ago=40, tmux_session="llmctl-job-detdone", exit_code=0)
     _job_folder("forelost", days_ago=40)  # a foreground run holds no lock: it was killed
     monkeypatch.setenv("PATH", str(tmp_path / "no-tmux-here"))  # a cron job's PATH, say
