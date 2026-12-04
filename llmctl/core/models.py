@@ -72,16 +72,17 @@ class ServePlan(BaseModel):
     headroom: int
     vision: bool
     # Defaulted so the record of a server started before slots were a setting still loads:
-    # that server was given one.
-    parallel: int = 1
+    # that server was given one. A record below 1 fails to load like any unreadable one.
+    parallel: int = Field(default=1, ge=1)
     command: list[str]
 
     @computed_field
     @property
     def slot_ctx(self) -> int | None:
         """The context each slot gets: llama-server divides `ctx` between the slots. None
-        for ctx 0, which leaves the context to the model and so is not known here."""
-        return self.ctx // self.parallel if self.ctx else None
+        for ctx 0, which leaves the context to the model and so is not known here, and for
+        a ctx below 0, which has no share to give."""
+        return self.ctx // self.parallel if self.ctx > 0 else None
 
     @property
     def url(self) -> str:

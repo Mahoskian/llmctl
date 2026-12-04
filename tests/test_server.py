@@ -174,6 +174,14 @@ def test_a_model_that_sets_its_own_context_shows_no_share_of_it():
     assert (document["ctx"], document["parallel"], document["slot_ctx"]) == (0, 2, None)
 
 
+def test_a_negative_ctx_gives_slots_no_share():
+    plan = start.plan("qwen", ctx=-5, parallel=2)
+    assert (plan.ctx, plan.parallel, plan.slot_ctx) == (-5, 2, None)
+    out = runner.invoke(app, ["start", "qwen", "--ctx", "-5", "--parallel", "2", "--dry-run"])
+    assert out.exit_code == 0
+    assert out.stdout.splitlines()[1] == "# 2 slots, each with an equal share of the context"
+
+
 def test_the_dry_run_shows_the_context_of_each_slot():
     one = runner.invoke(app, ["start", "qwen", "--dry-run"])
     assert one.exit_code == 0
@@ -203,6 +211,15 @@ def test_the_record_of_a_server_started_before_slots_still_loads():
     record = Controller(config.load()).record()
     assert record is not None
     assert (record.plan.parallel, record.plan.slot_ctx) == (1, 65536)
+
+
+def test_the_record_of_a_server_with_no_slots_does_not_load():
+    # Only a hand edit writes one; it reads as an unreadable record instead of failing later.
+    plan = start.plan("qwen").model_dump(mode="json") | {"parallel": 0}
+    state = config.state_dir() / "server.json"
+    state.parent.mkdir(parents=True)
+    state.write_text(json.dumps({"plan": plan, "started_at": "2026-01-01T00:00:00Z"}))
+    assert Controller(config.load()).record() is None
 
 
 def test_unknown_model():
