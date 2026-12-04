@@ -208,6 +208,36 @@ def test_the_options_llmctl_sets_win_over_the_args():
     )
 
 
+def test_a_long_flag_is_written_as_llama_server_reads_it():
+    # Its command line reads "_" in a "--" flag as "-"; its presets file knows only "-".
+    options = server._args_options("m", ["--n_gpu_layers", "99", "--no_op_offload", "-ot", "a_b"])
+    assert options == {"n-gpu-layers": "99", "no-op-offload": "true", "ot": "a_b"}
+    with pytest.raises(LlmctlError, match="gives --ctx-size more than once"):
+        server._args_options("m", ["--ctx_size", "1", "--ctx-size", "2"])
+
+
+@pytest.mark.parametrize(
+    "flag",
+    [
+        *("-m", "--model", "-mm", "--mmproj", "--mmproj-auto", "--no-mmproj"),
+        *("--no-mmproj-auto", "-c", "--ctx-size", "-fitt", "--fit-target", "--jinja"),
+        *("--no-jinja", "-np", "--parallel", "--ctx_size", "--fit_target", "--no_mmproj_auto"),
+    ],
+)
+def test_every_spelling_of_an_option_llmctl_sets_is_left_out_of_the_args(flag):
+    _router_mode()
+    _add_model(f'\n[models.own]\nfile = "/m/own.gguf"\nargs = ["{flag}", "1"]\n')
+    section = start.plan().presets.split("[own]\n")[1]
+    assert section == (
+        "model = /m/own.gguf\n"
+        "no-mmproj = true\n"
+        "c = 65536\n"
+        "fitt = 1024\n"
+        "jinja = true\n"
+        "parallel = 1\n"
+    )
+
+
 @pytest.mark.parametrize(
     ("args", "message"),
     [

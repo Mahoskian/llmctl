@@ -202,6 +202,10 @@ def _args_options(name: str, args: list[str]) -> dict[str, str]:
     while index < len(args):
         word = args[index]
         key = word.lstrip("-")
+        if word.startswith("--"):
+            # llama-server's command line reads "_" in a long flag as "-"; its presets
+            # parser knows only the "-" spelling, and refuses the whole file for another.
+            key = key.replace("_", "-")
         if not word.startswith("-") or _NEGATIVE.match(word) or not _PRESET_KEY.fullmatch(key):
             raise LlmctlError(
                 f"model '{name}': cannot write '{word}' of its args in llama-server's presets file",
