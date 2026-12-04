@@ -121,7 +121,7 @@ def tools(*, host: str | None = None, port: int | None = None) -> ToolCheck:
         raise LlmctlError(
             "the server is a router",
             code=ErrorCode.MODEL_RUNNING,
-            hint="start one model instead: 'llmctl start <model>'",
+            hint="stop it, then 'llmctl start <model>'",
         )
     return toolcheck.run(status.url)
 
