@@ -93,6 +93,25 @@ def test_bench_starts_measures_stops_and_saves(fake):
 
 
 @needs_tmux
+def test_bench_starts_its_server_with_one_slot_whatever_the_setting(fake, monkeypatch):
+    path = config.config_path()
+    path.write_text(path.read_text().replace("ctx = 4096", "ctx = 4096\nparallel = 2"))
+    plans = []
+    real_start = Controller.start
+
+    def spy(self, plan, **kwargs):
+        plans.append(plan)
+        return real_start(self, plan, **kwargs)
+
+    monkeypatch.setattr(Controller, "start", spy)
+    result = bench.run("good", tools=False)
+    # One request is measured at a time, so it gets the whole context, as before slots.
+    assert [(plan.parallel, plan.slot_ctx) for plan in plans] == [(1, 4096)]
+    assert plans[0].command[plans[0].command.index("--parallel") + 1] == "1"
+    assert result.ctx == 4096
+
+
+@needs_tmux
 def test_bench_measures_a_running_server_in_place(fake):
     start.run("good", ctx=1024, timeout=20)
     result = bench.run("good", ctx=9999)  # ctx is ignored: it measures what is running

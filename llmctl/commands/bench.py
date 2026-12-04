@@ -58,9 +58,17 @@ def run(
             )
         result = bench.new_result(name, str(plan.file), plan.ctx)
     else:
-        # Trace-level logging is what makes the server report its GPU layer split.
+        # Trace-level logging is what makes the server report its GPU layer split. One slot:
+        # a bench sends one request at a time, and more slots would only shrink its context.
         plan = server.plan(
-            cfg, name, model, ctx=ctx, headroom=headroom, vision=vision, extra=["-lv", "4"]
+            cfg,
+            name,
+            model,
+            ctx=ctx,
+            headroom=headroom,
+            parallel=1,
+            vision=vision,
+            extra=["-lv", "4"],
         )
         started = controller.start(plan, timeout=timeout)
         if started.state != "running":
