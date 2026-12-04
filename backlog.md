@@ -114,6 +114,10 @@ Fits the runtime epic (#4).
   site-packages; run it with `-I -S`.
 - The README examples' outputs and the `llmctl schema` key list are not pinned by a
   test.
+- `tests/test_json_errors.py::test_a_json_flag_meant_for_the_harness_is_not_llmctls`
+  is not isolated from the machine: it reads the real config and asks the real
+  port, so it expects exit 4 (no server) and gets exit 5 (command not found)
+  whenever a server is running there. Found while #29 landed.
 
 ## 6. Small doc fixes
 
