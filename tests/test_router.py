@@ -830,6 +830,8 @@ def test_a_harness_session_is_never_found_without_its_record(fake, tmp_path, mon
     [
         # Each quote is two characters in the record: the command fits tmux, the record not.
         pytest.param('"' * 9000, id="too-long"),
+        # Fewer characters than the limit, but three bytes each: tmux counts bytes.
+        pytest.param("\u5b57" * 3000, id="too-many-bytes"),
         # A file name that is not UTF-8, as Python gives it: JSON cannot hold it.
         pytest.param(b"caf\xe9.py".decode(errors="surrogateescape"), id="not-utf-8"),
     ],
