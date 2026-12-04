@@ -16,7 +16,7 @@ from typer.testing import CliRunner
 
 from llmctl.cli import app, main
 from llmctl.commands import bench, harness, model, restart, start, status, stop
-from llmctl.core import config, gpu, jobs, server
+from llmctl.core import config, gpu, harnesses, jobs, server
 from llmctl.core.controller import Controller, Record
 from llmctl.core.errors import ErrorCode
 from llmctl.core.models import GpuCard, GpuInfo, GpuProcess, LlmctlError, RouterPlan, ServePlan
@@ -656,6 +656,48 @@ def test_a_harness_task_goes_to_the_model_named(fake, tmp_path):
     outcome = harness.ask("named", "do it", model="good")
     assert outcome.state == "done"
     assert jobs.load(outcome.job).command[1:3] == ["-m", "good"]
+
+
+@needs_tmux
+def test_a_harness_open_with_one_model_is_not_reported_as_another(
+    fake, tmp_path, monkeypatch, capsys
+):
+    _router_mode()
+    _add_model('\n[harnesses.nap]\ncommand = ["sh", "-c", "sleep 60", "{model}"]\n')
+    start.run(timeout=20)
+    monkeypatch.chdir(tmp_path)
+    opened = harness.run(["nap"], model="good", attach=False)
+    assert (opened.created, opened.command) == (True, ["sh", "-c", "sleep 60", "good"])
+
+    # The session runs what it was opened with: asked for more words, that is still what
+    # it reports; asked for another model, it refuses and keeps running the first.
+    again = harness.run(["nap", "more"], model="good", attach=False)
+    assert (again.created, again.command) == (False, opened.command)
+    argv = ["harness", "run", "-m", "mute", "-d", "nap"]
+    line = "error: harness 'nap' runs model 'good'; 'llmctl harness stop nap' first\n"
+    assert _main(argv, monkeypatch, capsys) == (4, "", line)
+    code, stdout, _ = _main([*argv[:-1], "--json", "nap"], monkeypatch, capsys)
+    assert (code, json.loads(stdout)["error"]["code"]) == (4, "already_running")
+    running = TmuxSession(name=opened.session)._run(
+        "list-panes", "-t", f"={opened.session}", "-F", "#{pane_start_command}"
+    )
+    assert running.stdout.strip() == 'sh -c "sleep 60" good'
+
+    harness.stop("nap")
+    assert harness.run(["nap"], model="mute", attach=False).command[-1] == "mute"
+
+
+@needs_tmux
+def test_a_harness_session_llmctl_did_not_open_is_not_reported(fake, tmp_path, monkeypatch):
+    start.run("good", timeout=20)
+    _add_model('\n[harnesses.nap]\ncommand = ["sleep", "60"]\n')
+    session = harnesses.session_for(config.load(), "nap")
+    session.create(["sleep", "60"])  # as by hand, or by an llmctl that kept no record
+    with pytest.raises(LlmctlError, match="no record of what harness 'nap' runs") as error:
+        harness.run(["nap"], attach=False)
+    assert error.value.code is ErrorCode.ALREADY_RUNNING
+    assert error.value.hint == f"'tmux attach -t {session.name}' or 'llmctl harness stop nap'"
+    assert session.exists()
 
 
 @needs_tmux

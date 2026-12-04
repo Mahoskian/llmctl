@@ -142,6 +142,7 @@ class TmuxSession(BaseModel):
         cwd: str,
         env: dict[str, str],
         scrollback: int = SCROLLBACK_LINES,
+        tags: dict[str, str] | None = None,
     ) -> str | None:
         """Start an interactive program detached, with a deep scrollback.
 
@@ -149,11 +150,13 @@ class TmuxSession(BaseModel):
         with a placeholder window, gets its options, and only then opens the
         real one. Returns the id of the program's pane, if tmux gave it. The
         session ends when the program exits, unless remain-on-exit or another
-        window keeps it up: see `running`.
+        window keeps it up: see `running`. `tags` are kept on the session, for
+        `tag` to read back.
         """
         if not self.available():
             raise TmuxError("tmux is not installed")
         self._refuse_if_exists()
+        tags = tags or {}
         target = f"={self.name}"
         result = self._run("new-session", "-d", "-s", self.name, "-n", "init", "-c", cwd)
         if result.returncode != 0:
@@ -163,6 +166,7 @@ class TmuxSession(BaseModel):
         steps = [
             ["set-option", "-t", f"{target}:", "history-limit", str(scrollback)],
             ["set-option", "-t", f"{target}:", "mouse", "on"],  # wheel scrolls the history
+            *(["set-option", "-t", f"{target}:", f"@{key}", value] for key, value in tags.items()),
         ]
         window = ["new-window", "-P", "-F", "#{pane_id}", "-t", f"{target}:", "-n", WINDOW]
         window += ["-c", cwd]
@@ -178,6 +182,11 @@ class TmuxSession(BaseModel):
             if step[0] == "new-window":
                 pane = _pane_id(result.stdout)
         return pane
+
+    def tag(self, key: str) -> str | None:
+        """The tag `create_interactive` kept on the session, or None without one."""
+        result = self._run("show-options", "-v", "-t", f"={self.name}:", f"@{key}")
+        return result.stdout.removesuffix("\n") if result.returncode == 0 else None
 
     def pid(self) -> int | None:
         """The process running in the session: the command given to `create`."""

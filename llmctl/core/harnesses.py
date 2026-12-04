@@ -6,6 +6,8 @@ import os
 import re
 import shutil
 
+from pydantic import BaseModel, ValidationError
+
 from . import config
 from .errors import ErrorCode
 from .models import (
@@ -77,19 +79,59 @@ def resolve(argv: list[str], settings: HarnessEnv) -> tuple[str, list[str]]:
     return argv[0], command + argv[1:]
 
 
+class _Opened(BaseModel):
+    """What a harness's session was opened with, kept on the session itself."""
+
+    model: str
+    command: list[str]
+
+
+# The session's tag that holds it, as a JSON object: that ends in "}", never in the ";"
+# at which tmux would split its command line.
+_TAG = "llmctl-harness"
+
+
+def _opened(session: TmuxSession) -> _Opened | None:
+    """What `session` was opened with, or None if llmctl did not keep it there."""
+    try:
+        return _Opened.model_validate_json(session.tag(_TAG) or "")
+    except ValidationError:
+        return None
+
+
 def open_session(name: str, command: list[str], settings: HarnessEnv) -> HarnessSession:
-    """Open `command` in the harness's tmux session, or find it already open."""
+    """Open `command` in the harness's tmux session, or find it already open.
+
+    An open session is given back as it was opened, with the command its pane runs. One
+    opened for another model is refused: it keeps running what it runs.
+    """
     cfg = config.load()
     session = session_for(cfg, name)
     cwd = os.getcwd()
     if session.exists():
+        opened = _opened(session)
+        if opened is None:
+            raise LlmctlError(
+                f"no record of what harness '{name}' runs",
+                code=ErrorCode.ALREADY_RUNNING,
+                hint=f"'tmux attach -t {session.name}' or 'llmctl harness stop {name}'",
+            )
+        if opened.model != settings.model:
+            raise LlmctlError(
+                f"harness '{name}' runs model '{opened.model}'",
+                code=ErrorCode.ALREADY_RUNNING,
+                hint=f"'llmctl harness stop {name}' first",
+            )
         return HarnessSession(
-            name=name, session=session.name, command=command, cwd=cwd, created=False
+            name=name, session=session.name, command=opened.command, cwd=cwd, created=False
         )
     if shutil.which(command[0]) is None:
         raise LlmctlError(f"command not found: {command[0]}", code=ErrorCode.COMMAND_NOT_FOUND)
     try:
-        session.create_interactive(command, cwd=cwd, env=settings.variables)
+        opened = _Opened(model=settings.model, command=command)
+        session.create_interactive(
+            command, cwd=cwd, env=settings.variables, tags={_TAG: opened.model_dump_json()}
+        )
     except SessionExists as exc:  # another run opened it since the check above
         raise LlmctlError(
             f"harness '{name}' is already open in tmux",
