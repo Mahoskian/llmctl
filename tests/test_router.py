@@ -825,20 +825,27 @@ def test_a_harness_session_is_never_found_without_its_record(fake, tmp_path, mon
 
 
 @needs_tmux
-def test_a_harness_whose_command_is_too_long_to_keep_still_opens(fake, tmp_path, monkeypatch):
+@pytest.mark.parametrize(
+    "word",
+    [
+        # Each quote is two characters in the record: the command fits tmux, the record not.
+        pytest.param('"' * 9000, id="too-long"),
+        # A file name that is not UTF-8, as Python gives it: JSON cannot hold it.
+        pytest.param(b"caf\xe9.py".decode(errors="surrogateescape"), id="not-utf-8"),
+    ],
+)
+def test_a_harness_whose_command_cannot_be_kept_still_opens(fake, tmp_path, monkeypatch, word):
     _router_mode()
     _add_model('\n[harnesses.nap]\ncommand = ["sh", "-c", "sleep 60", "{model}"]\n')
     start.run(timeout=20)
     monkeypatch.chdir(tmp_path)
-    # Each quote is two characters in the record: the command fits tmux, the record would not.
-    quotes = '"' * 9000
-    opened = harness.run(["nap", quotes], model="good", attach=False)
+    opened = harness.run(["nap", word], model="good", attach=False)
     assert opened.created
     session = TmuxSession(name=opened.session)
     assert json.loads(session.tag("llmctl-harness")) == {"model": "good", "command": None}
 
     # The model is still kept: the same model attaches, another is refused.
-    again = harness.run(["nap", quotes], model="good", attach=False)
+    again = harness.run(["nap", word], model="good", attach=False)
     assert (again.created, again.command) == (False, opened.command)
     with pytest.raises(LlmctlError, match="harness 'nap' runs model 'good'"):
         harness.run(["nap"], model="mute", attach=False)

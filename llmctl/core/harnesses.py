@@ -7,6 +7,7 @@ import re
 import shutil
 
 from pydantic import BaseModel, ValidationError
+from pydantic_core import PydanticSerializationError
 
 from . import config
 from .errors import ErrorCode
@@ -83,7 +84,7 @@ class _Opened(BaseModel):
     """What a harness's session was opened with, kept on the session itself."""
 
     model: str
-    command: list[str] | None  # None when it was too long to keep
+    command: list[str] | None  # None when it was too long to keep, or not UTF-8
 
 
 # The session's tag that holds it, as a JSON object: that ends in "}", never in the ";"
@@ -138,8 +139,11 @@ def open_session(
         return HarnessSession(name=name, session=session.name, command=kept, cwd=cwd, created=False)
     if shutil.which(command[0]) is None:
         raise LlmctlError(f"command not found: {command[0]}", code=ErrorCode.COMMAND_NOT_FOUND)
-    tag = _Opened(model=settings.model, command=command).model_dump_json()
-    if len(tag.encode()) > _TAG_MAX:
+    try:
+        tag = _Opened(model=settings.model, command=command).model_dump_json()
+    except PydanticSerializationError:  # a word that is not UTF-8, such as a file name
+        tag = None
+    if tag is None or len(tag.encode()) > _TAG_MAX:
         tag = _Opened(model=settings.model, command=None).model_dump_json()
     try:
         session.create_interactive(command, cwd=cwd, env=settings.variables, tags={_TAG: tag})
