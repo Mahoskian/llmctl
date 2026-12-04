@@ -3,7 +3,8 @@
 Findings logged while the machine-contract epic (#2) and the runtime epic (#4) ran.
 Each was found by a review, judged outside the task at hand, and left unfixed. None
 has an issue yet. Unless marked "new", the behaviour predates the epic it was found
-in. Sections 1 to 6 come from #2, section 7 from #4.
+in. Sections 1 to 6 come from #2, section 7 from #4. Section 8 comes from a session
+in which an agent drove llmctl, not from a review.
 
 ## 1. Job control gaps
 
@@ -197,6 +198,37 @@ Known when #26 merged, and named in its PR:
   entry is removed; removing an inline entry leaves a double space.
 - `remove_table` shifts tomlkit's private key index (`Container._map`); a test
   covers it, but tomlkit has no upper version bound.
+
+## 8. Found while an agent drove llmctl (2026-12-03)
+
+Not from a review: Claude Code ran `harness ask` jobs (Qwen Code, against inkling
+and bonsai-27b-q1-0) as their manager, and these are what got in its way.
+
+- A job stopped by `harness cancel` reads `lost`, with the detail "it ended without
+  reporting an exit code (killed, or the machine restarted)", the same as a crash.
+  There is no `cancelled` state, so a manager cannot tell its own cancel from a
+  failure.
+- The foreground-cancel gap in section 1 was hit in practice: `cancel` on a job
+  started without `-d` returned `running`, and the job ended only when the calling
+  shell was killed.
+- `harness result` cannot tell a healthy job from a stuck one. A job in one long
+  model turn (13 minutes, over 20,000 tokens generated) showed "2 events so far"
+  throughout, and so did nothing to distinguish it from a hung one; the server log
+  and `/slots` had to be read by hand. Report progress for a running job: the time
+  since its last event, and the tokens generated so far when the server is
+  llmctl's.
+- `ask --stream` and `result --follow` print nothing during such a turn: Qwen Code
+  writes an event only when a whole model message is complete.
+- `ask` has no cap on turns or on repeated failures. One job made at least 69
+  near-identical `run_shell_command` calls, each refused with "Deferred tool is not
+  registered in this session", and stayed `running` for nine minutes until it was
+  cancelled. Add a turn or time limit, or stop a job after N identical refused tool
+  calls.
+- `--approval` has nothing between `auto-edit` (no shell) and `yolo` (everything).
+  An agent that cannot run its own tests needs its manager to run them and relay
+  the failures with `-r`; three such rounds did not converge on a 200-line task.
+  A scoped approval (for example, named commands in the job's directory) is the
+  larger design question here.
 
 ## Repo settings
 
