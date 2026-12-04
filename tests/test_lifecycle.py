@@ -218,6 +218,16 @@ def test_status_shows_the_context_each_slot_gets(fake):
     assert (document["ctx"], document["parallel"], document["slot_ctx"]) == (4096, 2, 2048)
 
 
+def test_status_shows_the_share_the_server_reports(fake):
+    # A share the server rounds up (to 1,536), so it differs from the planned 1,500.
+    result = runner.invoke(app, ["start", "good", "--ctx", "3000", "--parallel", "2"])
+    assert result.exit_code == 0, result.output
+    current = status.run()
+    assert (current.ctx, current.parallel, current.slot_ctx) == (3000, 2, 1536)
+    out = runner.invoke(app, ["status"])
+    assert "context: 3,000\nslots:   2 (1,536 context each)\n" in out.stdout
+
+
 def test_status_of_a_server_still_loading_shows_the_planned_slots(fake, monkeypatch):
     start.run("good", parallel=4, timeout=20)
     monkeypatch.setattr("llmctl.core.server.probe", lambda url: None)
