@@ -240,6 +240,22 @@ def test_status_of_a_server_still_loading_shows_the_planned_slots(fake, monkeypa
     )
 
 
+def test_status_of_one_slot_shows_the_context_the_server_reports(fake):
+    # With ctx 0 the model sets the context; the stand-in reports 8,192 for it.
+    path = config.config_path()
+    path.write_text(path.read_text().replace("ctx = 4096", "ctx = 0"))
+    start.run("good", timeout=20)
+    current = status.run()
+    assert (current.state, current.ctx, current.parallel, current.slot_ctx) == (
+        "running",
+        8192,
+        1,
+        None,
+    )
+    out = runner.invoke(app, ["status"])
+    assert "context: 8,192\n" in out.stdout and "slots" not in out.stdout  # as before slots
+
+
 def test_status_shows_no_share_for_a_model_that_sets_its_own_context(fake):
     path = config.config_path()
     path.write_text(path.read_text().replace("ctx = 4096", "ctx = 0\nparallel = 2"))
