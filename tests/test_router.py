@@ -676,7 +676,7 @@ def test_the_memory_of_the_servers_a_router_starts_is_its_own(monkeypatch):
         resources = controller.resources()
         assert resources.vram_mib == 8000
         assert [p.name for p in resources.others] == ["other"]
-        assert resources.ram_mib >= gpu.rss_mib(os.getpid()) + 2 * 64
+        assert resources.ram_mib >= gpu.total_rss_mib([os.getpid()]) + 2 * 64
     finally:
         for child in children:
             child.terminate()

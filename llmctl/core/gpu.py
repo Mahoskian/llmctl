@@ -65,12 +65,6 @@ def info() -> GpuInfo | None:
     return GpuInfo(cards=cards, processes=list(processes.values()))
 
 
-def rss_mib(pid: int) -> int | None:
-    """Resident memory of `pid` in MiB."""
-    kib = _rss_kib(pid)
-    return None if kib is None else kib // 1024
-
-
 def total_rss_mib(pids: Iterable[int]) -> int | None:
     """Resident memory of all of `pids` in MiB, or None if none of them has any."""
     sizes = [kib for pid in pids if (kib := _rss_kib(pid)) is not None]
