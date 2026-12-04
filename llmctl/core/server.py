@@ -14,6 +14,21 @@ from .errors import ErrorCode
 from .models import LlmctlError, ServePlan
 
 
+def _check_slots(ctx: int, parallel: int) -> None:
+    """Refuse a number of slots llama-server cannot serve `ctx` with."""
+    if parallel < 1:
+        raise LlmctlError(
+            f"parallel must be 1 or more, not {parallel}", code=ErrorCode.INVALID_ARGUMENT
+        )
+    # Each slot would get 0 tokens. ctx 0 is the model's own context, which llmctl does not know.
+    if 0 < ctx < parallel:
+        raise LlmctlError(
+            f"{parallel} slots cannot share {ctx} tokens",
+            code=ErrorCode.INVALID_ARGUMENT,
+            hint="use fewer or a larger --ctx",
+        )
+
+
 def plan(
     cfg: Config,
     name: str,
@@ -33,17 +48,7 @@ def plan(
     port = port or cfg.port
     headroom = cfg.headroom if headroom is None else headroom
     parallel = model.parallel if parallel is None else parallel
-    if parallel < 1:
-        raise LlmctlError(
-            f"parallel must be 1 or more, not {parallel}", code=ErrorCode.INVALID_ARGUMENT
-        )
-    # Each slot would get 0 tokens. ctx 0 is the model's own context, which llmctl does not know.
-    if 0 < ctx < parallel:
-        raise LlmctlError(
-            f"{parallel} slots cannot share {ctx} tokens",
-            code=ErrorCode.INVALID_ARGUMENT,
-            hint="use fewer or a larger --ctx",
-        )
+    _check_slots(ctx, parallel)
     vision = vision and model.mmproj is not None
 
     cmd = [str(cfg.server), "-m", str(model.file)]
