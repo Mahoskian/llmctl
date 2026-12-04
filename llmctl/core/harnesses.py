@@ -83,12 +83,16 @@ class _Opened(BaseModel):
     """What a harness's session was opened with, kept on the session itself."""
 
     model: str
-    command: list[str]
+    command: list[str] | None  # None when it was too long to keep
 
 
 # The session's tag that holds it, as a JSON object: that ends in "}", never in the ";"
 # at which tmux would split its command line.
 _TAG = "llmctl-harness"
+# tmux refuses a call of more than about 16 KiB, and the tag shares one with the session's
+# folder (at most 4 KiB). JSON doubles each quote and backslash of the command, so a tag
+# longer than this keeps the model alone, and a harness opens whenever its command fits.
+_TAG_MAX = 8192
 
 
 def _opened(session: TmuxSession) -> _Opened | None:
@@ -102,8 +106,9 @@ def _opened(session: TmuxSession) -> _Opened | None:
 def open_session(name: str, command: list[str], settings: HarnessEnv) -> HarnessSession:
     """Open `command` in the harness's tmux session, or find it already open.
 
-    An open session is given back as it was opened, with the command its pane runs. One
-    opened for another model is refused: it keeps running what it runs.
+    An open session is given back as it was opened, with the command its pane runs if that
+    was short enough to keep. One opened for another model is refused: it keeps running
+    what it runs.
     """
     cfg = config.load()
     session = session_for(cfg, name)
@@ -122,16 +127,15 @@ def open_session(name: str, command: list[str], settings: HarnessEnv) -> Harness
                 code=ErrorCode.ALREADY_RUNNING,
                 hint=f"'llmctl harness stop {name}' first",
             )
-        return HarnessSession(
-            name=name, session=session.name, command=opened.command, cwd=cwd, created=False
-        )
+        kept = opened.command or command
+        return HarnessSession(name=name, session=session.name, command=kept, cwd=cwd, created=False)
     if shutil.which(command[0]) is None:
         raise LlmctlError(f"command not found: {command[0]}", code=ErrorCode.COMMAND_NOT_FOUND)
+    tag = _Opened(model=settings.model, command=command).model_dump_json()
+    if len(tag.encode()) > _TAG_MAX:
+        tag = _Opened(model=settings.model, command=None).model_dump_json()
     try:
-        opened = _Opened(model=settings.model, command=command)
-        session.create_interactive(
-            command, cwd=cwd, env=settings.variables, tags={_TAG: opened.model_dump_json()}
-        )
+        session.create_interactive(command, cwd=cwd, env=settings.variables, tags={_TAG: tag})
     except SessionExists as exc:  # another run opened it since the check above
         raise LlmctlError(
             f"harness '{name}' is already open in tmux",
