@@ -213,7 +213,8 @@ as before. `restart` writes the presets file again as it was at the start.
 `status` of a router gives no `model`, `file` or `ctx`: a `models` line lists the
 models it can serve and a `loaded` line those it has loaded. Under `--json`, `models`
 holds each one's `name` and `state` as the router gives it (`loaded`, `unloaded`,
-`loading`, ...); for a server of one model the field is left out. Every request to a
+`loading`, ...), and an `exit_code` once a load of it has failed; for a server of
+one model the field is left out. Every request to a
 router names its model, so `harness run`, `ask` and `env` take `--model` (`-m`), which
 a router needs; a server of one model takes no other name than its own. `bench run`
 refuses while a router runs, and `model remove` refuses a model it serves.

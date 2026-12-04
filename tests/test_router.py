@@ -19,8 +19,18 @@ from llmctl.commands import bench, harness, model, restart, start, status, stop
 from llmctl.core import config, gpu, harnesses, jobs, server
 from llmctl.core.controller import Controller, Record
 from llmctl.core.errors import ErrorCode
-from llmctl.core.models import GpuCard, GpuInfo, GpuProcess, LlmctlError, RouterPlan, ServePlan
+from llmctl.core.models import (
+    GpuCard,
+    GpuInfo,
+    GpuProcess,
+    LlmctlError,
+    RouterModel,
+    RouterPlan,
+    ServePlan,
+    ServerStatus,
+)
 from llmctl.core.tmux import TmuxSession
+from llmctl.ui import views
 
 runner = CliRunner()
 needs_tmux = pytest.mark.skipif(shutil.which("tmux") is None, reason="tmux is not installed")
@@ -493,7 +503,7 @@ def test_status_lists_the_models_the_router_has_loaded(fake, monkeypatch, capsys
     assert _states()["mute"] == "loaded"
     code, stdout, _ = _main(["status", "--json"], monkeypatch, capsys)
     listed = json.loads(stdout)["models"]
-    assert {"name": "mute", "state": "loaded"} in listed and len(listed) == 4
+    assert {"name": "mute", "state": "loaded", "exit_code": None} in listed and len(listed) == 4
     code, stdout, _ = _main(["status"], monkeypatch, capsys)
     assert "loaded:  mute" in stdout.splitlines()
 
@@ -554,6 +564,43 @@ def test_a_router_that_will_not_list_its_models_lists_none(monkeypatch):
     monkeypatch.setattr(server, "_get", answers)
     assert server.probe("http://x").models == []
     assert server.router_models("http://x") is None
+
+
+def test_a_model_whose_load_failed_is_listed_with_its_exit_code(monkeypatch):
+    def answers(url, timeout=2.0):
+        failed = {"value": "unloaded", "failed": True, "exit_code": 1}
+        return {
+            "data": [
+                {"id": "a", "status": failed},
+                {"id": "b", "status": {"value": "unloaded", "exit_code": 0}},
+                {"id": "c", "status": {"value": "loading"}},
+            ]
+        }
+
+    monkeypatch.setattr(server, "_get", answers)
+    listed = server.router_models("http://x")
+    assert [(m.name, m.state, m.exit_code) for m in listed] == [
+        ("a", "unloaded", 1),
+        ("b", "unloaded", None),
+        ("c", "loading", None),
+    ]
+
+
+def test_status_shows_how_each_model_of_a_router_is(capsys):
+    current = ServerStatus(
+        state="running",
+        url="http://x",
+        models=[
+            RouterModel(name="a", state="unloaded", exit_code=1),
+            RouterModel(name="b", state="loading"),
+            RouterModel(name="c", state="loaded"),
+            RouterModel(name="d", state="unloaded"),
+        ],
+    )
+    views.show_status(current)
+    lines = capsys.readouterr().out.splitlines()
+    assert "loaded:  c" in lines
+    assert "models:  a (failed to load, exit code 1), b (loading), c, d" in lines
 
 
 def _child(*code: str) -> subprocess.Popen:

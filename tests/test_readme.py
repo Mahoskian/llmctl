@@ -72,7 +72,8 @@ def test_the_router_fields_the_readme_names_are_in_the_plan_and_status_schemas(
     listed = commands["status"]["$defs"]["RouterModel"]["properties"]
     text = " ".join(README.split())  # the phrases may break across lines
     assert "`models` holds each one's `name` and `state`" in text
-    assert list(listed) == ["name", "state"]
+    assert "an `exit_code` once a load of it has failed" in text
+    assert list(listed) == ["name", "state", "exit_code"]
     assert "models" in commands["status"]["properties"]
     assert "models" not in commands["status"]["required"]  # left out for one model
     assert '`mode = "router"` at the top of the config' in text

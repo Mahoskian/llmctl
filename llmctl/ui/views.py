@@ -196,6 +196,8 @@ def show_status(result: ServerStatus) -> None:
 def _router_model(model: RouterModel) -> str:
     """A router's model, with its state when it is neither loaded, which `loaded` says,
     nor unloaded, the state of every model nothing has asked for yet."""
+    if model.exit_code is not None:
+        return f"{model.name} (failed to load, exit code {model.exit_code})"
     if model.state in ("loaded", "unloaded", None):
         return model.name
     return f"{model.name} ({model.state})"

@@ -295,9 +295,17 @@ def router_models(url: str) -> list[RouterModel] | None:
     """The models the router at `url` lists, with the state of each; None if it does not
     answer with a list."""
     try:
-        return [
-            RouterModel(name=entry["id"], state=(entry.get("status") or {}).get("value"))
-            for entry in _get(f"{url}/models")["data"]
-        ]
+        return [_router_model(entry) for entry in _get(f"{url}/models")["data"]]
     except (urllib.error.URLError, OSError, ValueError, KeyError, TypeError, AttributeError):
         return None
+
+
+def _router_model(entry: dict[str, Any]) -> RouterModel:
+    status = entry.get("status") or {}
+    # A failed load leaves the model "unloaded", as one never asked for, but flagged.
+    failed = status.get("failed") is True
+    return RouterModel(
+        name=entry["id"],
+        state=status.get("value"),
+        exit_code=status.get("exit_code") if failed else None,
+    )

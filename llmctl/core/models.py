@@ -176,6 +176,8 @@ class RouterModel(BaseModel):
     # The router's word for it: loaded, loading, unloaded, sleeping, downloading, and so
     # on. Null while the router does not answer.
     state: str | None = None
+    # Set when its last load failed: the exit code of the server that tried to load it.
+    exit_code: int | None = None
 
 
 class ServerStatus(BaseModel):
