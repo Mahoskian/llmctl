@@ -7,7 +7,7 @@ import typer
 from ..core import bench, config, gpu, server, toolcheck
 from ..core.controller import START_TIMEOUT, Controller
 from ..core.errors import ErrorCode
-from ..core.models import BenchHistory, BenchResult, LlmctlError, ToolCheck
+from ..core.models import BenchHistory, BenchResult, LlmctlError, RouterPlan, ToolCheck
 from ..core.schema import results
 from ..ui import views
 from ..ui.console import emit, json_option
@@ -42,6 +42,8 @@ def run(
     record = controller.record() if controller.session.exists() else None
 
     started_here = False
+    if record is not None and isinstance(record.plan, RouterPlan):
+        raise LlmctlError("a router is running", code=ErrorCode.MODEL_RUNNING, hint="stop it first")
     if record is not None:
         if record.plan.model != name:
             raise LlmctlError(

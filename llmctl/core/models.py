@@ -89,6 +89,42 @@ class ServePlan(BaseModel):
         return f"http://{self.host}:{self.port}"
 
 
+class RoutedModel(BaseModel):
+    """One model a router can load, as its preset in the presets file sets it up."""
+
+    name: str
+    file: Path
+    ctx: int
+    parallel: int
+    vision: bool
+
+    @computed_field
+    @property
+    def slot_ctx(self) -> int | None:
+        """The context each slot gets, as in a plan of one model."""
+        return self.ctx // self.parallel if self.ctx > 0 else None
+
+
+class RouterPlan(BaseModel):
+    """Everything needed to launch llama-server as a router, which loads the models of
+    its presets file on demand: recorded at start, reused by restart."""
+
+    mode: Literal["router"] = "router"
+    models: list[RoutedModel]
+    # The presets file, and the text written to it at each start.
+    presets_file: Path
+    presets: str
+    host: str
+    port: int
+    headroom: int
+    vision: bool
+    command: list[str]
+
+    @property
+    def url(self) -> str:
+        return f"http://{self.host}:{self.port}"
+
+
 class GpuProcess(BaseModel):
     pid: int
     name: str
@@ -153,7 +189,7 @@ class ServerStatus(BaseModel):
 
 class StartResult(BaseModel):
     state: State
-    plan: ServePlan
+    plan: ServePlan | RouterPlan
     session: str
     log_path: Path
     load_seconds: float | None = None

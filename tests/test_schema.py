@@ -19,6 +19,7 @@ from typer.testing import CliRunner
 from llmctl import cli
 from llmctl.commands import schema
 from llmctl.core import schema as core_schema
+from llmctl.core.config import config_path
 from llmctl.core.errors import ErrorCode, ExitCode
 from llmctl.core.models import JobList, StopResult
 from llmctl.core.schema import results, streams
@@ -76,7 +77,11 @@ def test_each_schema_names_the_draft_it_follows():
 def test_a_command_with_more_than_one_result_accepts_each():
     start = json.loads(schema.run().model_dump_json())["commands"]["start"]
     choices = {json.dumps(choice) for choice in start["anyOf"]}
-    assert choices == {'{"$ref": "#/$defs/StartResult"}', '{"$ref": "#/$defs/ServePlan"}'}
+    assert choices == {
+        '{"$ref": "#/$defs/StartResult"}',
+        '{"$ref": "#/$defs/ServePlan"}',
+        '{"$ref": "#/$defs/RouterPlan"}',
+    }
 
 
 def test_the_error_document_and_exit_codes_are_those_llmctl_uses():
@@ -204,6 +209,10 @@ def test_every_declared_result_is_checked_against_real_output(
         return [json.loads(line) for line in out.stdout.splitlines()]
 
     run("start", "good", "--dry-run")
+    single = config_path().read_text()
+    config_path().write_text('mode = "router"\n' + single)
+    run("start", "--dry-run")
+    config_path().write_text(single)
     run("start", "good", "--timeout", "20")
     run("status")
     run("logs")

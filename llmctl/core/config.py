@@ -11,7 +11,7 @@ import shutil
 import tomllib
 from collections.abc import Callable
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 import tomlkit
 from pydantic import BaseModel, Field, ValidationError
@@ -124,6 +124,9 @@ class Config(BaseModel):
     port: int = 8080
     headroom: int = 1024
     session: str = "llmctl"
+    # What `start` with no model runs: "router" serves every model from one llama-server,
+    # which loads each on demand. With "single" a model must be named.
+    mode: Literal["single", "router"] = "single"
     models: dict[str, Model] = Field(default_factory=dict)
     harnesses: dict[str, Harness] = Field(default_factory=dict)
 
@@ -183,6 +186,12 @@ def load(path: Path | None = None) -> Config:
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(DEFAULT_CONFIG)
     return parse(read(path))
+
+
+def mode() -> str:
+    """The configured mode, read without writing a config that does not exist yet."""
+    path = config_path()
+    return parse_raw(read(path)).mode if path.exists() else "single"
 
 
 def read(path: Path | None = None) -> str:

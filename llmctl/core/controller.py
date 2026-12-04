@@ -23,6 +23,7 @@ from .models import (
     LlmctlError,
     LogTail,
     Resources,
+    RouterPlan,
     ServePlan,
     ServerStatus,
     StartResult,
@@ -42,8 +43,34 @@ ANSI = re.compile(r"\x1b\[[0-9;]*m")
 class Record(BaseModel):
     """What is (or was last) running."""
 
-    plan: ServePlan
+    plan: ServePlan | RouterPlan
     started_at: datetime
+
+
+def check_files(plan: ServePlan | RouterPlan, model_label: str = "model file") -> None:
+    """Refuse a plan whose llama-server or model files are missing."""
+    if not os.path.exists(plan.command[0]):
+        raise LlmctlError(
+            f"llama-server not found: {plan.command[0]}", code=ErrorCode.SERVER_NOT_FOUND
+        )
+    if isinstance(plan, ServePlan):
+        if not os.path.exists(plan.file):
+            raise LlmctlError(
+                f"{model_label} not found: {plan.file}", code=ErrorCode.FILE_NOT_FOUND
+            )
+        return
+    for model in plan.models:
+        if not os.path.exists(model.file):
+            raise LlmctlError(
+                f"{model_label} of '{model.name}' not found: {model.file}",
+                code=ErrorCode.FILE_NOT_FOUND,
+                hint="'llmctl model prune' drops the models whose file is gone",
+            )
+
+
+def write_presets(plan: RouterPlan) -> None:
+    plan.presets_file.parent.mkdir(parents=True, exist_ok=True)
+    plan.presets_file.write_text(plan.presets)
 
 
 class Controller:
@@ -61,7 +88,7 @@ class Controller:
         except (OSError, ValueError):
             return None
 
-    def _write_record(self, plan: ServePlan) -> None:
+    def _write_record(self, plan: ServePlan | RouterPlan) -> None:
         self.state_file.parent.mkdir(parents=True, exist_ok=True)
         record = Record(plan=plan, started_at=datetime.now(UTC))
         self.state_file.write_text(record.model_dump_json(indent=2))
@@ -80,6 +107,17 @@ class Controller:
 
         plan = record.plan
         probe = server.probe(plan.url)
+        if isinstance(plan, RouterPlan):
+            return ServerStatus(
+                state="running" if probe else "loading",
+                managed=True,
+                url=plan.url,
+                session=self.session.name,
+                started_at=record.started_at,
+                uptime_seconds=round((datetime.now(UTC) - record.started_at).total_seconds(), 1),
+                log_path=self.log_path,
+                resources=self.resources(),
+            )
         # The server reports the context of one slot, which is the whole with one slot.
         reported = probe.ctx if probe else None
         # With ctx 0 the model sets the context, and the plan states no share of it.
@@ -126,15 +164,10 @@ class Controller:
         )
 
     def start(
-        self, plan: ServePlan, *, wait: bool = True, timeout: float = START_TIMEOUT
+        self, plan: ServePlan | RouterPlan, *, wait: bool = True, timeout: float = START_TIMEOUT
     ) -> StartResult:
         """Launch `plan` detached. Refuses if anything is already up."""
-        for label, path, code in (
-            ("llama-server", plan.command[0], ErrorCode.SERVER_NOT_FOUND),
-            ("model file", str(plan.file), ErrorCode.FILE_NOT_FOUND),
-        ):
-            if not os.path.exists(path):
-                raise LlmctlError(f"{label} not found: {path}", code=code)
+        check_files(plan)
         if self.session.exists():
             raise self._already_running()
         if server.probe(plan.url) is not None:
@@ -152,6 +185,8 @@ class Controller:
                     "so less of the model fits on the GPU and it will run slower"
                 )
 
+        if isinstance(plan, RouterPlan):
+            write_presets(plan)
         self.log_path.parent.mkdir(parents=True, exist_ok=True)
         if self.log_path.exists():
             self.log_path.replace(self.log_path.with_suffix(".log.1"))
@@ -196,7 +231,8 @@ class Controller:
             self.state_file.unlink(missing_ok=True)
             return StopResult(was_running=False)
 
-        result = StopResult(was_running=True, model=record.plan.model if record else None)
+        model = record.plan.model if record and isinstance(record.plan, ServePlan) else None
+        result = StopResult(was_running=True, model=model)
         self.session.interrupt()
         began = time.monotonic()
         while self.session.exists() and time.monotonic() - began < timeout:

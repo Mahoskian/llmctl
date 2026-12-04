@@ -5,18 +5,35 @@ from __future__ import annotations
 import os
 
 import typer
+from typer.core import TyperCommand
 
 from ..core import config, server
-from ..core.controller import START_TIMEOUT, Controller
+from ..core.controller import START_TIMEOUT, Controller, check_files, write_presets
 from ..core.errors import ErrorCode
-from ..core.models import LlmctlError, ServePlan, StartResult
+from ..core.models import LlmctlError, RouterPlan, ServePlan, StartResult
 from ..core.schema import results
 from ..ui import views
 from ..ui.console import emit, json_option
 
 
+class StartCommand(TyperCommand):
+    """`start`, whose model may be left out only in router mode: otherwise it is run bare
+    for its help and refuses a missing model as it always has."""
+
+    def parse_args(self, ctx, args: list[str]) -> list[str]:
+        try:
+            single = config.mode() != "router"
+        except LlmctlError:  # a config it cannot read fails once the command runs
+            single = True
+        self.no_args_is_help = single
+        for param in self.params:
+            if param.name == "name":
+                param.required = single
+        return super().parse_args(ctx, args)
+
+
 def plan(
-    name: str,
+    name: str | None = None,
     *,
     ctx: int | None = None,
     host: str | None = None,
@@ -24,9 +41,26 @@ def plan(
     headroom: int | None = None,
     parallel: int | None = None,
     vision: bool = False,
-) -> ServePlan:
-    """How `name` would be served, without starting anything."""
+) -> ServePlan | RouterPlan:
+    """How `name` would be served, without starting anything. With no name, in router
+    mode, every configured model from one router."""
     cfg = config.load()
+    if name is None:
+        if cfg.mode != "router":
+            raise LlmctlError(
+                "no model given",
+                code=ErrorCode.INVALID_ARGUMENT,
+                hint='name one, or set mode = "router" in the config to serve them all',
+            )
+        return server.router_plan(
+            cfg,
+            ctx=ctx,
+            host=host,
+            port=port,
+            headroom=headroom,
+            parallel=parallel,
+            vision=vision,
+        )
     model = cfg.models.get(name)
     if model is None:
         known = ", ".join(cfg.models) or "none"
@@ -47,7 +81,7 @@ def plan(
 
 
 def run(
-    name: str,
+    name: str | None = None,
     *,
     ctx: int | None = None,
     host: str | None = None,
@@ -60,32 +94,35 @@ def run(
 ) -> StartResult:
     """Start `name` in the background and, unless `wait` is off, wait until it
     answers. The result's state is running, loading (timed out or not waited
-    for) or failed (it died while loading; `log_tail` says why)."""
+    for) or failed (it died while loading; `log_tail` says why). With no name, in
+    router mode, a router of every configured model starts, and is running once it
+    answers: each model loads on the first request that names it."""
     serve_plan = plan(
         name, ctx=ctx, host=host, port=port, headroom=headroom, parallel=parallel, vision=vision
     )
     return Controller(config.load()).start(serve_plan, wait=wait, timeout=timeout)
 
 
-def foreground(serve_plan: ServePlan) -> None:
+def foreground(serve_plan: ServePlan | RouterPlan) -> None:
     """Replace this process with llama-server. Does not return on success."""
-    for label, path, code in (
-        ("llama-server", serve_plan.command[0], ErrorCode.SERVER_NOT_FOUND),
-        ("model", str(serve_plan.file), ErrorCode.FILE_NOT_FOUND),
-    ):
-        if not os.path.exists(path):
-            raise LlmctlError(f"{label} not found: {path}", code=code)
+    check_files(serve_plan, "model")
     if server.probe(serve_plan.url) is not None:
         raise LlmctlError(
             f"something is already serving on port {serve_plan.port}",
             code=ErrorCode.PORT_IN_USE,
         )
+    if isinstance(serve_plan, RouterPlan):
+        write_presets(serve_plan)
     os.execv(serve_plan.command[0], serve_plan.command)
 
 
-@results(StartResult, ServePlan)
+@results(StartResult, ServePlan, RouterPlan)
 def command(
-    name: str = typer.Argument(..., help="Model name, as shown by `llmctl model list`."),
+    name: str | None = typer.Argument(
+        None,
+        help="Model name, as shown by `llmctl model list`. "
+        'Left out with mode = "router" in the config: every model, from one router.',
+    ),
     ctx: int | None = typer.Option(None, "--ctx", "-c", help="Context size in tokens."),
     port: int | None = typer.Option(None, "--port", "-p"),
     host: str | None = typer.Option(None, "--host"),

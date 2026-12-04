@@ -24,6 +24,7 @@ from ..core.models import (
     ModelList,
     PruneResult,
     RemoveResult,
+    RouterPlan,
     ScanResult,
     SchemaDocument,
     ServePlan,
@@ -83,8 +84,14 @@ def show_models(result: ModelList) -> None:
         _plain("Some files are missing; 'llmctl model prune' removes those entries.")
 
 
-def show_plan(result: ServePlan) -> None:
+def show_plan(result: ServePlan | RouterPlan) -> None:
     _plain(shlex.join(result.command))
+    if isinstance(result, RouterPlan):
+        # As shell comments, so the plan still runs when piped to a shell.
+        _plain(f"# {result.presets_file}, written at start:")
+        for line in result.presets.splitlines():
+            _plain(f"#   {line}" if line else "#")
+        return
     if result.parallel > 1:
         # A shell comment, so the plan still runs when piped to a shell.
         if result.slot_ctx is None:  # ctx 0: the model sets the context
@@ -95,7 +102,9 @@ def show_plan(result: ServePlan) -> None:
 
 def show_start(result: StartResult) -> None:
     plan = result.plan
-    if result.state == "running":
+    if isinstance(plan, RouterPlan):
+        _show_router_start(result, plan)
+    elif result.state == "running":
         console.print(
             f"[green]{plan.model} is running[/] at {plan.url} "
             f"(context {plan.ctx:,}, loaded in {result.load_seconds}s)",
@@ -109,12 +118,35 @@ def show_start(result: StartResult) -> None:
         )
     else:
         console.print(f"[red]{plan.model} failed to start.[/] Last log lines:", highlight=False)
-        for line in result.log_tail:
-            _plain(f"  {line}")
-        _plain(f"full log: {result.log_path}")
+        _show_log_tail(result)
 
     for warning in result.warnings:
         console.print(f"[yellow]warning:[/] {warning}", highlight=False)
+
+
+def _show_router_start(result: StartResult, plan: RouterPlan) -> None:
+    names = ", ".join(model.name for model in plan.models)
+    if result.state == "running":
+        console.print(
+            f"[green]The router is running[/] at {plan.url} (up in {result.load_seconds}s), "
+            f"serving {escape(names)}. Each loads on the first request that names it.",
+            highlight=False,
+        )
+    elif result.state == "loading":
+        console.print(
+            f"[yellow]The router is still starting[/] at {plan.url}. "
+            "Check with 'llmctl status' or watch with 'llmctl attach'.",
+            highlight=False,
+        )
+    else:
+        console.print("[red]The router failed to start.[/] Last log lines:", highlight=False)
+        _show_log_tail(result)
+
+
+def _show_log_tail(result: StartResult) -> None:
+    for line in result.log_tail:
+        _plain(f"  {line}")
+    _plain(f"full log: {result.log_path}")
 
 
 def show_stop(result: StopResult) -> None:

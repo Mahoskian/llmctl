@@ -1,0 +1,420 @@
+"""Router mode: one llama-server that serves every configured model, from a presets file
+llmctl writes. Planning needs no server; the lifecycle runs the stand-in as a router."""
+
+from __future__ import annotations
+
+import json
+import shutil
+from pathlib import Path
+
+import pytest
+from typer.testing import CliRunner
+
+from llmctl.cli import app, main
+from llmctl.commands import bench, model, restart, start, status, stop
+from llmctl.core import config, server
+from llmctl.core.controller import Controller, Record
+from llmctl.core.errors import ErrorCode
+from llmctl.core.models import LlmctlError, RouterPlan, ServePlan
+
+runner = CliRunner()
+needs_tmux = pytest.mark.skipif(shutil.which("tmux") is None, reason="tmux is not installed")
+
+HOME = Path.home()
+
+
+def _router_mode() -> None:
+    path = config.config_path()
+    path.write_text('mode = "router"\n' + path.read_text())
+
+
+def _add_model(text: str) -> None:
+    path = config.config_path()
+    path.write_text(path.read_text() + text)
+
+
+def _main(argv, monkeypatch, capsys) -> tuple[int, str, str]:
+    """Run `llmctl argv` as the installed command does: exit code, stdout, stderr."""
+    monkeypatch.setattr("sys.argv", ["llmctl", *argv])
+    with pytest.raises(SystemExit) as exit_info:
+        main()
+    out = capsys.readouterr()
+    return exit_info.value.code, out.out, out.err
+
+
+# ------------------------------------------------------------------ the plan
+
+
+def test_single_is_the_default_mode():
+    assert config.load().mode == "single"
+    assert config.mode() == "single"
+
+
+def test_mode_is_read_without_writing_a_config():
+    config.config_path().unlink()
+    assert config.mode() == "single"
+    assert not config.config_path().exists()
+
+
+def test_an_unknown_mode_is_a_bad_config():
+    path = config.config_path()
+    path.write_text('mode = "both"\n' + path.read_text())
+    with pytest.raises(LlmctlError, match="bad config file") as error:
+        config.load()
+    assert error.value.code is ErrorCode.BAD_CONFIG
+
+
+def test_the_router_plan_has_a_preset_per_model():
+    _router_mode()
+    plan = start.plan()
+    assert isinstance(plan, RouterPlan)
+    presets_file = config.state_dir() / "presets.ini"
+    assert plan.presets_file == presets_file
+    assert plan.command == [
+        str(HOME / "llama.cpp/build/bin/llama-server"),
+        "--models-preset", str(presets_file),
+        "--host", "127.0.0.1",
+        "--port", "8080",
+    ]  # fmt: skip
+    assert plan.url == "http://127.0.0.1:8080"
+    assert [(m.name, m.ctx, m.parallel, m.slot_ctx, m.vision) for m in plan.models] == [
+        ("inkling", 131072, 1, 131072, False),
+        ("qwen", 65536, 1, 65536, False),
+        ("qwen-q4", 65536, 1, 65536, False),
+    ]
+    models = HOME / "models"
+    assert plan.presets == (
+        "; Written by llmctl from its config at each start of the router: edits here are lost.\n"
+        "version = 1\n"
+        "\n"
+        "[inkling]\n"
+        f"model = {models}/Inkling-2-Mini-GGUF/Inkling-2-Mini-Q6_K.gguf\n"
+        "no-mmproj = true\n"
+        "no-op-offload = true\n"
+        "temp = 1.0\n"
+        "c = 131072\n"
+        "fitt = 1024\n"
+        "jinja = true\n"
+        "parallel = 1\n"
+        "\n"
+        "[qwen]\n"
+        f"model = {models}/Qwen3.8-27B-GGUF/Qwen3.8-27B-Q6_K.gguf\n"
+        "no-mmproj = true\n"
+        "ctk = q8_0\n"
+        "ctv = q8_0\n"
+        "c = 65536\n"
+        "fitt = 1024\n"
+        "jinja = true\n"
+        "parallel = 1\n"
+        "\n"
+        "[qwen-q4]\n"
+        f"model = {models}/Qwen3.8-27B-GGUF/Qwen3.8-27B-Q4_K_M.gguf\n"
+        "no-mmproj = true\n"
+        "ctk = q8_0\n"
+        "ctv = q8_0\n"
+        "c = 65536\n"
+        "fitt = 1024\n"
+        "jinja = true\n"
+        "parallel = 1\n"
+    )
+
+
+def test_a_preset_holds_what_the_command_of_a_single_server_does():
+    _router_mode()
+    router = start.plan()
+    for routed in router.models:
+        single = start.plan(routed.name)
+        flags = single.command[1:]
+        section = router.presets.split(f"[{routed.name}]\n")[1].split("\n\n")[0]
+        options = dict(line.split(" = ", 1) for line in section.splitlines())
+        assert options["model"] == flags[flags.index("-m") + 1] == str(single.file)
+        assert options["c"] == flags[flags.index("-c") + 1]
+        assert options["fitt"] == flags[flags.index("-fitt") + 1]
+        assert options["parallel"] == flags[flags.index("--parallel") + 1]
+        assert options["no-mmproj"] == "true" and "--no-mmproj" in flags
+        assert options["jinja"] == "true" and "--jinja" in flags
+        # The router names each model by its section, as --alias names a single server's.
+        assert flags[flags.index("--alias") + 1] == routed.name
+
+
+def test_overrides_win_for_every_model():
+    _router_mode()
+    plan = start.plan(ctx=8192, parallel=2, headroom=0, port=9000, host="0.0.0.0", vision=True)
+    assert plan.command[-4:] == ["--host", "0.0.0.0", "--port", "9000"]
+    assert (plan.headroom, plan.vision) == (0, True)
+    assert {(m.ctx, m.parallel, m.slot_ctx, m.vision) for m in plan.models} == {
+        (8192, 2, 4096, True)
+    }
+    assert plan.presets.count("c = 8192\n") == 3
+    assert plan.presets.count("parallel = 2\n") == 3
+    assert plan.presets.count("fitt = 0\n") == 3
+    assert "no-mmproj" not in plan.presets
+    assert f"mmproj = {HOME}/models/Qwen3.8-27B-GGUF/mmproj-Qwen3.8-27B-BF16.gguf\n" in (
+        plan.presets
+    )
+
+
+def test_vision_loads_only_the_component_a_model_has():
+    _router_mode()
+    _add_model('\n[models.textonly]\nfile = "/m/text.gguf"\n')
+    plan = start.plan(vision=True)
+    assert [m.vision for m in plan.models] == [True, True, True, False]
+    section = plan.presets.split("[textonly]\n")[1]
+    assert "no-mmproj = true\n" in section
+
+
+def test_slots_come_from_each_model():
+    _router_mode()
+    _add_model('\n[models.multi]\nfile = "/m/multi.gguf"\nctx = 8000\nparallel = 4\n')
+    plan = start.plan()
+    multi = plan.models[-1]
+    assert (multi.name, multi.parallel, multi.slot_ctx) == ("multi", 4, 2000)
+    assert plan.presets.endswith("c = 8000\nfitt = 1024\njinja = true\nparallel = 4\n")
+
+
+def test_args_become_keys_with_one_value_each():
+    options = server._args_options(
+        "m",
+        ["--no-op-offload", "-ngl", "-1", "--temp", "0.7", "-ot", "blk=CPU", "--flash-attn"],
+    )
+    assert options == {
+        "no-op-offload": "true",
+        "ngl": "-1",
+        "temp": "0.7",
+        "ot": "blk=CPU",
+        "flash-attn": "true",
+    }
+
+
+def test_the_options_llmctl_sets_win_over_the_args():
+    _router_mode()
+    _add_model(
+        '\n[models.own]\nfile = "/m/own.gguf"\nctx = 4096\n'
+        'args = ["-c", "1", "--ctx-size", "2", "-np", "3", "--no-jinja", "-m", "/x", '
+        '"--fit-target", "9", "--mmproj-auto", "--top-k", "20"]\n'
+    )
+    section = start.plan().presets.split("[own]\n")[1]
+    assert section == (
+        "model = /m/own.gguf\n"
+        "no-mmproj = true\n"
+        "top-k = 20\n"
+        "c = 4096\n"
+        "fitt = 1024\n"
+        "jinja = true\n"
+        "parallel = 1\n"
+    )
+
+
+@pytest.mark.parametrize(
+    ("args", "message"),
+    [
+        (["--temp", "1.0", "0.5"], "cannot write '0.5' of its args"),
+        (["temp"], "cannot write 'temp' of its args"),
+        (["--temp=1.0"], "cannot write '--temp=1.0' of its args"),
+        (["-1"], "cannot write '-1' of its args"),
+        (["-ot", "a=CPU", "-ot", "b=CPU"], "gives -ot more than once"),
+        (["--chat-template", "x #y"], "cannot write chat-template = 'x #y'"),
+        (["--chat-template", "x;y"], "cannot write chat-template = 'x;y'"),
+        (["--chat-template", " x"], "cannot write chat-template = ' x'"),
+    ],
+)
+def test_args_a_presets_file_cannot_hold_are_refused(args, message):
+    _router_mode()
+    _add_model(f'\n[models.odd]\nfile = "/m/odd.gguf"\nargs = {json.dumps(args)}\n')
+    with pytest.raises(LlmctlError, match=message) as error:
+        start.plan()
+    assert error.value.code is ErrorCode.BAD_CONFIG
+    assert "odd" in error.value.message
+
+
+def test_a_path_a_presets_file_cannot_hold_is_refused():
+    _router_mode()
+    _add_model('\n[models.hash]\nfile = "/m/#1.gguf"\n')
+    with pytest.raises(LlmctlError, match="cannot write model = '/m/#1.gguf'") as error:
+        start.plan()
+    assert error.value.hint is not None and "'#'" in error.value.hint
+
+
+def test_a_name_a_presets_file_cannot_hold_is_refused():
+    _router_mode()
+    _add_model('\n[models."a:b"]\nfile = "/m/ab.gguf"\n')
+    with pytest.raises(LlmctlError, match="model 'a:b' cannot be named") as error:
+        start.plan()
+    assert error.value.code is ErrorCode.BAD_CONFIG
+
+
+def test_slots_a_model_cannot_serve_are_refused_by_its_name():
+    _router_mode()
+    _add_model('\n[models.tiny]\nfile = "/m/tiny.gguf"\nctx = 2\nparallel = 3\n')
+    with pytest.raises(LlmctlError, match="model 'tiny': 3 slots cannot share 2 tokens"):
+        start.plan()
+    with pytest.raises(LlmctlError, match="model 'inkling': parallel must be 1 or more"):
+        start.plan(parallel=0)
+
+
+def test_a_router_needs_a_model():
+    config.config_path().write_text('mode = "router"\nserver = "/bin/true"\n')
+    with pytest.raises(LlmctlError, match="no models for the router") as error:
+        start.plan()
+    assert error.value.code is ErrorCode.MODEL_NOT_FOUND
+
+
+def test_a_named_model_still_gets_a_server_of_its_own():
+    _router_mode()
+    assert isinstance(start.plan("qwen"), ServePlan)
+
+
+def test_without_router_mode_a_model_must_be_named():
+    with pytest.raises(LlmctlError, match="no model given") as error:
+        start.plan()
+    assert error.value.code is ErrorCode.INVALID_ARGUMENT
+    assert 'mode = "router"' in (error.value.hint or "")
+
+
+def test_a_bare_start_without_router_mode_prints_its_help():
+    out = runner.invoke(app, ["start"], prog_name="llmctl")
+    assert out.exit_code == 2
+    assert "Usage: llmctl start [OPTIONS] {name}" in out.output
+    assert "Start a model server in the background." in out.output
+
+
+def test_a_start_without_router_mode_still_needs_the_model():
+    out = runner.invoke(app, ["start", "--json"])
+    assert out.exit_code == 2
+    assert "Missing argument 'name'." in out.output
+
+
+def test_a_bare_start_with_a_config_it_cannot_read_prints_its_help():
+    config.config_path().write_text("mode = [")
+    out = runner.invoke(app, ["start"], prog_name="llmctl")
+    assert out.exit_code == 2
+    assert "Usage: llmctl start [OPTIONS] {name}" in out.output
+
+
+def test_in_router_mode_the_model_is_optional():
+    _router_mode()
+    out = runner.invoke(app, ["start", "--help"], prog_name="llmctl")
+    assert out.exit_code == 0
+    assert "Usage: llmctl start [OPTIONS] [name]" in out.output
+
+
+def test_the_dry_run_shows_the_router_and_its_presets(monkeypatch, capsys):
+    _router_mode()
+    code, stdout, _ = _main(["start", "--dry-run"], monkeypatch, capsys)
+    assert code == 0
+    lines = stdout.splitlines()
+    presets_file = config.state_dir() / "presets.ini"
+    assert lines[0].endswith(f"--models-preset {presets_file} --host 127.0.0.1 --port 8080")
+    assert lines[1] == f"# {presets_file}, written at start:"
+    # The presets follow as shell comments, so the plan still runs when piped to a shell.
+    assert all(line.startswith("#") for line in lines[1:])
+    assert "#   [qwen]" in lines and "#   ctk = q8_0" in lines and "#" in lines
+    assert not presets_file.exists()  # a dry run writes nothing
+
+
+def test_the_dry_run_json_is_the_router_plan(monkeypatch, capsys):
+    _router_mode()
+    code, stdout, _ = _main(["start", "--dry-run", "--json"], monkeypatch, capsys)
+    assert code == 0
+    plan = json.loads(stdout)
+    assert plan["mode"] == "router"
+    assert [m["name"] for m in plan["models"]] == ["inkling", "qwen", "qwen-q4"]
+    assert plan["presets"] == start.plan().presets
+    assert RouterPlan.model_validate(plan) == start.plan()
+
+
+def test_a_record_reads_back_as_the_plan_it_holds():
+    _router_mode()
+    for plan in (start.plan(), start.plan("qwen")):
+        record = Record(plan=plan, started_at="2026-01-01T00:00:00Z")
+        again = Record.model_validate_json(record.model_dump_json())
+        assert type(again.plan) is type(plan) and again.plan == plan
+
+
+# ------------------------------------------------------------- the lifecycle
+
+
+@needs_tmux
+def test_start_status_restart_stop_a_router(fake, tmp_path):
+    _router_mode()
+    started = start.run(timeout=20)
+    assert started.state == "running"
+    assert isinstance(started.plan, RouterPlan)
+    assert started.plan.presets_file.read_text() == started.plan.presets
+    assert "[good]\n" in started.plan.presets and "crash = true\n" in started.plan.presets
+
+    current = status.run()
+    assert (current.state, current.managed, current.model, current.file, current.ctx) == (
+        "running",
+        True,
+        None,
+        None,
+        None,
+    )
+    # A request names its model, and the router loads it.
+    reply = server.chat(started.plan.url, {"model": "good", "messages": []})
+    assert reply["choices"][0]["message"]["content"] == "I cannot do that."
+
+    # A restart writes the presets again, as they were at the first start.
+    started.plan.presets_file.unlink()
+    again = restart.run(timeout=20)
+    assert (again.state, again.plan) == ("running", started.plan)
+    assert started.plan.presets_file.read_text() == started.plan.presets
+
+    stopped = stop.run(timeout=10)
+    assert (stopped.was_running, stopped.forced, stopped.model) == (True, False, None)
+    assert status.run().state == "stopped"
+
+
+@needs_tmux
+def test_a_router_refuses_a_model_whose_file_is_gone(fake, tmp_path):
+    _router_mode()
+    _add_model(f'\n[models.gone]\nfile = "{tmp_path / "gone.gguf"}"\n')
+    with pytest.raises(LlmctlError, match="model file of 'gone' not found") as error:
+        start.run(timeout=20)
+    assert error.value.code is ErrorCode.FILE_NOT_FOUND
+    assert "model prune" in (error.value.hint or "")
+    assert not (config.state_dir() / "presets.ini").exists()
+    assert not Controller(config.load()).session.exists()
+
+
+@needs_tmux
+def test_the_cli_starts_a_router_with_no_model(fake, monkeypatch, capsys):
+    _router_mode()
+    out = runner.invoke(app, ["start", "--timeout", "20"])
+    assert out.exit_code == 0, out.output
+    words = " ".join(out.stdout.split())
+    assert "The router is running" in words
+    assert "serving good, broken, mute, deaf. Each loads on the first request" in words
+
+    code, stdout, _ = _main(["start", "--json"], monkeypatch, capsys)
+    assert (code, json.loads(stdout)["error"]["code"]) == (4, "already_running")
+
+    out = runner.invoke(app, ["stop", "--json"])
+    assert json.loads(out.stdout) == {"was_running": True, "forced": False, "model": None}
+
+
+def test_the_foreground_router_writes_its_presets_first(monkeypatch):
+    _router_mode()
+    plan = start.plan()
+    # The sample config's files are not on this machine, and nothing must really run.
+    monkeypatch.setattr(start, "check_files", lambda plan, label: None)
+    monkeypatch.setattr(start.server, "probe", lambda url: None)
+    ran = []
+    monkeypatch.setattr(start.os, "execv", lambda path, argv: ran.append(argv))
+    start.foreground(plan)
+    assert ran == [plan.command]
+    assert plan.presets_file.read_text() == plan.presets
+
+
+@needs_tmux
+def test_a_running_router_keeps_its_models_from_bench_and_remove(fake):
+    _router_mode()
+    start.run(timeout=20)
+    with pytest.raises(LlmctlError, match="a router is running") as error:
+        bench.run("good")
+    assert error.value.code is ErrorCode.MODEL_RUNNING
+    with pytest.raises(LlmctlError, match="'good' is served by the running router") as error:
+        model.remove("good")
+    assert error.value.code is ErrorCode.MODEL_RUNNING
+    assert "good" in config.load().models
