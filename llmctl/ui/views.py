@@ -129,6 +129,8 @@ def show_status(result: ServerStatus) -> None:
     console.print(f"state:   {_state(result.state)}", highlight=False)
     rows = [("url", result.url), ("model", result.model), ("file", result.file)]
     rows.append(("context", f"{result.ctx:,}" if result.ctx else None))
+    if result.parallel and result.parallel > 1 and result.slot_ctx:
+        rows.append(("slots", f"{result.parallel} ({result.slot_ctx:,} context each)"))
     if result.uptime_seconds is not None:
         rows.append(("uptime", _duration(result.uptime_seconds)))
     rows += [("session", result.session), ("log", result.log_path)]

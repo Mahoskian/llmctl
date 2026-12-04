@@ -140,6 +140,9 @@ class ServerStatus(BaseModel):
     model: str | None = None
     file: str | None = None
     ctx: int | None = None
+    # Slots, and the context each gets; null for a server llmctl did not start.
+    parallel: int | None = None
+    slot_ctx: int | None = None
     started_at: datetime | None = None
     uptime_seconds: float | None = None
     log_path: Path | None = None

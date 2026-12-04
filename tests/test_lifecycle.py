@@ -200,6 +200,36 @@ def test_restart_reuses_the_settings(fake):
     assert status.run().ctx == 2048
 
 
+def test_status_shows_the_context_each_slot_gets(fake):
+    start.run("good", timeout=20)
+    current = status.run()
+    assert (current.ctx, current.parallel, current.slot_ctx) == (4096, 1, 4096)
+    out = runner.invoke(app, ["status"])
+    assert "context: 4,096\n" in out.stdout and "slots" not in out.stdout  # as before slots
+    stop.run(timeout=10)
+
+    start.run("good", parallel=2, timeout=20)
+    current = status.run()
+    # The whole context, and the share of it the server reports for one slot.
+    assert (current.ctx, current.parallel, current.slot_ctx) == (4096, 2, 2048)
+    out = runner.invoke(app, ["status"])
+    assert "context: 4,096\nslots:   2 (2,048 context each)\n" in out.stdout
+    document = json.loads(runner.invoke(app, ["status", "--json"]).stdout)
+    assert (document["ctx"], document["parallel"], document["slot_ctx"]) == (4096, 2, 2048)
+
+
+def test_status_of_a_server_still_loading_shows_the_planned_slots(fake, monkeypatch):
+    start.run("good", parallel=4, timeout=20)
+    monkeypatch.setattr("llmctl.core.server.probe", lambda url: None)
+    current = status.run()
+    assert (current.state, current.ctx, current.parallel, current.slot_ctx) == (
+        "loading",
+        4096,
+        4,
+        1024,
+    )
+
+
 def test_restart_keeps_the_slots_the_server_was_started_with(fake):
     start.run("good", parallel=2, timeout=20)
     # A changed setting is for the next start; restart repeats the last one.
