@@ -4,7 +4,9 @@ llmctl writes. Planning needs no server; the lifecycle runs the stand-in as a ro
 from __future__ import annotations
 
 import json
+import os
 import shutil
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -12,10 +14,11 @@ from typer.testing import CliRunner
 
 from llmctl.cli import app, main
 from llmctl.commands import bench, model, restart, start, status, stop
-from llmctl.core import config, server
+from llmctl.core import config, gpu, server
 from llmctl.core.controller import Controller, Record
 from llmctl.core.errors import ErrorCode
-from llmctl.core.models import LlmctlError, RouterPlan, ServePlan
+from llmctl.core.models import GpuCard, GpuInfo, GpuProcess, LlmctlError, RouterPlan, ServePlan
+from llmctl.core.tmux import TmuxSession
 
 runner = CliRunner()
 needs_tmux = pytest.mark.skipif(shutil.which("tmux") is None, reason="tmux is not installed")
@@ -507,3 +510,37 @@ def test_a_router_that_will_not_list_its_models_lists_none(monkeypatch):
     monkeypatch.setattr(server, "_get", answers)
     assert server.probe("http://x").models == []
     assert server.router_models("http://x") is None
+
+
+def test_the_vram_of_the_servers_a_router_starts_is_its_own(monkeypatch):
+    # The router holds no VRAM; the server it starts for a model does, and is no other program.
+    child = subprocess.Popen(["sleep", "30"])
+    try:
+        controller = Controller(config.load())
+        monkeypatch.setattr(TmuxSession, "pid", lambda self: os.getpid())
+        card = GpuInfo(
+            cards=[GpuCard(index=0, name="card", used_mib=9000, total_mib=24000)],
+            processes=[
+                GpuProcess(pid=child.pid, name="llama-server", vram_mib=6000),
+                GpuProcess(pid=os.getppid(), name="other", vram_mib=500),
+            ],
+        )
+        monkeypatch.setattr(gpu, "info", lambda: card)
+        resources = controller.resources()
+        assert resources.vram_mib == 6000
+        assert [p.name for p in resources.others] == ["other"]
+    finally:
+        child.terminate()
+        child.wait()
+
+
+def test_descends_follows_the_parents():
+    child = subprocess.Popen(["sleep", "30"])
+    try:
+        assert gpu.descends(child.pid, os.getpid())
+        assert gpu.descends(os.getpid(), os.getpid())
+        assert not gpu.descends(os.getpid(), child.pid)
+        assert not gpu.descends(2**22 + 1, os.getpid())  # no such process
+    finally:
+        child.terminate()
+        child.wait()

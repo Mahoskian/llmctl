@@ -73,3 +73,26 @@ def rss_mib(pid: int) -> int | None:
     except (OSError, ValueError, IndexError):
         pass
     return None
+
+
+def descends(pid: int, ancestor: int) -> bool:
+    """True if `pid` is `ancestor` or a process it started, or one they started, and so on."""
+    seen = set()
+    while pid not in seen:
+        if pid == ancestor:
+            return True
+        seen.add(pid)
+        parent = _parent(pid)
+        if parent is None:
+            return False
+        pid = parent
+    return False
+
+
+def _parent(pid: int) -> int | None:
+    try:
+        # The name in parentheses may hold spaces and parentheses itself: the fields follow
+        # its last ")", the parent's pid second among them.
+        return int(Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()[1])
+    except (OSError, ValueError, IndexError):
+        return None
