@@ -151,14 +151,18 @@ class TmuxSession(BaseModel):
         real one. Returns the id of the program's pane, if tmux gave it. The
         session ends when the program exits, unless remain-on-exit or another
         window keeps it up: see `running`. `tags` are kept on the session, for
-        `tag` to read back.
+        `tag` to read back; no value may end in ";".
         """
         if not self.available():
             raise TmuxError("tmux is not installed")
         self._refuse_if_exists()
-        tags = tags or {}
         target = f"={self.name}"
-        result = self._run("new-session", "-d", "-s", self.name, "-n", "init", "-c", cwd)
+        # The tags go in the same tmux call as the session, so that no one finds the
+        # session without them; if new-session fails, tmux runs none of them.
+        tagging = []
+        for key, value in (tags or {}).items():
+            tagging += [";", "set-option", "-t", f"{target}:", f"@{key}", value]
+        result = self._run("new-session", "-d", "-s", self.name, "-n", "init", "-c", cwd, *tagging)
         if result.returncode != 0:
             # Not ours to kill: if it exists now, another start created it.
             self._refuse_if_exists()
@@ -166,7 +170,6 @@ class TmuxSession(BaseModel):
         steps = [
             ["set-option", "-t", f"{target}:", "history-limit", str(scrollback)],
             ["set-option", "-t", f"{target}:", "mouse", "on"],  # wheel scrolls the history
-            *(["set-option", "-t", f"{target}:", f"@{key}", value] for key, value in tags.items()),
         ]
         window = ["new-window", "-P", "-F", "#{pane_id}", "-t", f"{target}:", "-n", WINDOW]
         window += ["-c", cwd]

@@ -794,6 +794,29 @@ def test_a_harness_session_llmctl_did_not_open_is_not_reported(fake, tmp_path, m
 
 
 @needs_tmux
+def test_a_harness_session_is_never_found_without_its_record(fake, tmp_path, monkeypatch):
+    _router_mode()
+    _add_model('\n[harnesses.nap]\ncommand = ["sh", "-c", "sleep 60", "{model}"]\n')
+    start.run(timeout=20)
+    monkeypatch.chdir(tmp_path)
+    real_run = TmuxSession._run
+    second: list = []
+
+    def run_between(self, *args):
+        result = real_run(self, *args)
+        if args[0] == "new-session" and not second:
+            # A second run of the same model arrives right after the session is made.
+            second.append(None)  # once: the second run makes no session of its own
+            second[0] = harness.run(["nap"], model="good", attach=False)
+        return result
+
+    monkeypatch.setattr(TmuxSession, "_run", run_between)
+    first = harness.run(["nap"], model="good", attach=False)
+    assert first.created
+    assert (second[0].created, second[0].command) == (False, first.command)
+
+
+@needs_tmux
 def test_a_server_of_one_model_takes_its_own_name_only(fake):
     start.run("good", timeout=20)
     assert harness.env().model == "fake-model"  # as before: the id the server lists
