@@ -28,6 +28,7 @@ from llmctl.core.models import (
     RouterPlan,
     ServePlan,
     ServerStatus,
+    StartResult,
 )
 from llmctl.core.tmux import TmuxSession
 from llmctl.ui import views
@@ -218,6 +219,13 @@ def test_the_options_llmctl_sets_win_over_the_args():
         "jinja = true\n"
         "parallel = 1\n"
     )
+
+
+def test_a_value_may_be_a_negative_number_of_any_spelling():
+    assert server._args_options("m", ["--temp", "-.5", "-ngl", "-1"]) == {
+        "temp": "-.5",
+        "ngl": "-1",
+    }
 
 
 def test_a_long_flag_is_written_as_llama_server_reads_it():
@@ -612,6 +620,33 @@ def test_status_shows_how_each_model_of_a_router_is(capsys):
     lines = capsys.readouterr().out.splitlines()
     assert "loaded:  c" in lines
     assert "models:  a (failed to load, exit code 1), b (loading), c, d" in lines
+
+
+def _router_start(state: str) -> StartResult:
+    _router_mode()
+    plan = start.plan()
+    tail = ["option 'x' not recognized in preset 'qwen'"] if state == "failed" else []
+    return StartResult(
+        state=state, plan=plan, session="llmctl", log_path=Path("/l/server.log"), log_tail=tail
+    )
+
+
+def test_the_start_of_a_router_that_failed_shows_the_log(capsys):
+    views.show_start(_router_start("failed"))
+    assert capsys.readouterr().out.splitlines() == [
+        "The router failed to start. Last log lines:",
+        "  option 'x' not recognized in preset 'qwen'",
+        "full log: /l/server.log",
+    ]
+
+
+def test_the_start_of_a_router_still_starting_says_where_to_look(capsys):
+    views.show_start(_router_start("loading"))
+    words = " ".join(capsys.readouterr().out.split())
+    assert words == (
+        "The router is still starting at http://127.0.0.1:8080. "
+        "Check with 'llmctl status' or watch with 'llmctl attach'."
+    )
 
 
 def _child(*code: str) -> subprocess.Popen:
