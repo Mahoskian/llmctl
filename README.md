@@ -179,15 +179,19 @@ config has no models: register them with `llmctl model scan --add` or
 
 **Slots.** A server answers one request at a time unless it has more slots:
 `parallel = 2` in a model's `[models.<name>]` table, or
-`llmctl start <model> --parallel 2`, which wins over the setting. The default is 1,
-and a value below 1 is refused. llama-server divides the context between the slots,
-so with `ctx = 65536` and two slots each request gets 32,768 tokens (recent builds
-round a share up to a multiple of 256). With more than one slot, `start --dry-run`
-ends with a comment line giving the share and `status` adds a `slots` line. Under
-`--json` the plan and `status` hold `parallel` and `slot_ctx`, the share (in
-`status`, the one the server reports once it is up; both null for a server llmctl
-did not start), and `ctx` stays the whole context. `restart` keeps the slots the
-server was started with.
+`llmctl start <model> --parallel 2`, which wins over the setting. The default is 1;
+a value below 1, or more slots than the context has tokens, is refused. llama-server
+divides the context between the slots, so with `ctx = 65536` and two slots each
+request gets 32,768 tokens (recent builds round a share up to a multiple of 256).
+With more than one slot, `start --dry-run` ends with a comment line giving the share
+and `status` adds a `slots` line. Under `--json` the plan and `status` hold
+`parallel` and `slot_ctx`, the share (in `status`, the one the server reports once
+it is up), and for a server llmctl started `ctx` stays the whole context. For a
+server llmctl did not start, `parallel` and `slot_ctx` are null and `ctx` is what
+that server reports, which is one slot's share if it has several. A model with
+`ctx = 0` leaves the context to the model, so no share is given: `slot_ctx` is null,
+and with more than one slot `status` gives `ctx` as 0. `restart` keeps the slots the server was started with; `bench run` starts its
+server with one slot whatever the setting, as it sends one request at a time.
 
 `harness ask` reads a harness's output as stream-json events (what Qwen Code
 prints) unless its `[harnesses.<name>]` table sets `output = "text"`, which takes
