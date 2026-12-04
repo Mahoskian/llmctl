@@ -23,6 +23,7 @@ from .models import (
     LlmctlError,
     LogTail,
     Resources,
+    RouterModel,
     RouterPlan,
     ServePlan,
     ServerStatus,
@@ -103,11 +104,17 @@ class Controller:
             probe = server.probe(url)
             if probe is None:
                 return ServerStatus(state="stopped", url=url)
-            return ServerStatus(state="running", url=url, file=probe.model, ctx=probe.ctx)
+            return ServerStatus(
+                state="running", url=url, file=probe.model, ctx=probe.ctx, models=probe.models
+            )
 
         plan = record.plan
         probe = server.probe(plan.url)
         if isinstance(plan, RouterPlan):
+            # Until the router lists its models, the plan's are shown, with no state.
+            models = (probe.models if probe else None) or [
+                RouterModel(name=model.name) for model in plan.models
+            ]
             return ServerStatus(
                 state="running" if probe else "loading",
                 managed=True,
@@ -117,6 +124,7 @@ class Controller:
                 uptime_seconds=round((datetime.now(UTC) - record.started_at).total_seconds(), 1),
                 log_path=self.log_path,
                 resources=self.resources(),
+                models=models,
             )
         # The server reports the context of one slot, which is the whole with one slot.
         reported = probe.ctx if probe else None

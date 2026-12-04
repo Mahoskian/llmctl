@@ -169,6 +169,15 @@ class Resources(BaseModel):
     others: list[GpuProcess] = Field(default_factory=list)
 
 
+class RouterModel(BaseModel):
+    """A model a router can serve, as the router lists it."""
+
+    name: str
+    # The router's word for it: loaded, loading, unloaded, sleeping, downloading, and so
+    # on. Null while the router does not answer.
+    state: str | None = None
+
+
 class ServerStatus(BaseModel):
     state: State
     # True when the server is the one llmctl started in its tmux session.
@@ -185,6 +194,8 @@ class ServerStatus(BaseModel):
     uptime_seconds: float | None = None
     log_path: Path | None = None
     resources: Resources | None = None
+    # Every model a router can serve, with its state; left out for a server of one model.
+    models: list[RouterModel] | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
 class StartResult(BaseModel):

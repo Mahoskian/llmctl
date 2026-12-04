@@ -24,6 +24,7 @@ from ..core.models import (
     ModelList,
     PruneResult,
     RemoveResult,
+    RouterModel,
     RouterPlan,
     ScanResult,
     SchemaDocument,
@@ -167,6 +168,10 @@ def show_status(result: ServerStatus) -> None:
     if result.parallel and result.parallel > 1:
         share = f" ({result.slot_ctx:,} context each)" if result.slot_ctx else ""
         rows.append(("slots", f"{result.parallel}{share}"))
+    if result.models is not None:  # a router
+        loaded = [model.name for model in result.models if model.state == "loaded"]
+        rows.append(("loaded", ", ".join(loaded) or "none yet"))
+        rows.append(("models", ", ".join(_router_model(model) for model in result.models)))
     if result.uptime_seconds is not None:
         rows.append(("uptime", _duration(result.uptime_seconds)))
     rows += [("session", result.session), ("log", result.log_path)]
@@ -186,6 +191,14 @@ def show_status(result: ServerStatus) -> None:
                 _plain(f"{f'gpu {card.index}:':<8} {card.name}, {used}")
     if not result.managed:
         _plain("This server was not started by llmctl, so stop/restart/attach do not apply.")
+
+
+def _router_model(model: RouterModel) -> str:
+    """A router's model, with its state when it is neither loaded, which `loaded` says,
+    nor unloaded, the state of every model nothing has asked for yet."""
+    if model.state in ("loaded", "unloaded", None):
+        return model.name
+    return f"{model.name} ({model.state})"
 
 
 def show_logs(result: LogTail) -> None:

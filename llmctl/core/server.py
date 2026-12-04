@@ -12,7 +12,7 @@ from pydantic import BaseModel
 
 from .config import Config, Model, state_dir
 from .errors import ErrorCode
-from .models import LlmctlError, RoutedModel, RouterPlan, ServePlan
+from .models import LlmctlError, RoutedModel, RouterModel, RouterPlan, ServePlan
 
 # The router's presets file, in the state directory; written from the config at each start.
 PRESETS_FILE = "presets.ini"
@@ -229,6 +229,8 @@ class Probe(BaseModel):
 
     model: str | None = None
     ctx: int | None = None
+    # Set for a router: the models it lists, none when it would not list them.
+    models: list[RouterModel] | None = None
 
 
 def _get(url: str, timeout: float = 2.0) -> Any:
@@ -273,6 +275,9 @@ def probe(url: str) -> Probe | None:
         return None
     try:
         props = _get(f"{url}/props")
+        # A router's /props is about the router, which holds no model itself.
+        if props.get("role") == "router":
+            return Probe(models=router_models(url) or [])
         return Probe(
             model=props.get("model_path") or props.get("model_alias"),
             ctx=(props.get("default_generation_settings") or {}).get("n_ctx"),
@@ -280,3 +285,15 @@ def probe(url: str) -> Probe | None:
     except (urllib.error.URLError, OSError, ValueError, AttributeError):
         # It said it is healthy, so it is up; /props of another shape only leaves these blank.
         return Probe()
+
+
+def router_models(url: str) -> list[RouterModel] | None:
+    """The models the router at `url` lists, with the state of each; None if it does not
+    answer with a list."""
+    try:
+        return [
+            RouterModel(name=entry["id"], state=(entry.get("status") or {}).get("value"))
+            for entry in _get(f"{url}/models")["data"]
+        ]
+    except (urllib.error.URLError, OSError, ValueError, KeyError, TypeError, AttributeError):
+        return None

@@ -418,3 +418,92 @@ def test_a_running_router_keeps_its_models_from_bench_and_remove(fake):
         model.remove("good")
     assert error.value.code is ErrorCode.MODEL_RUNNING
     assert "good" in config.load().models
+
+
+# ---------------------------------------------------------------- status
+
+
+def _states() -> dict[str, str | None]:
+    return {model.name: model.state for model in status.run().models}
+
+
+@needs_tmux
+def test_status_lists_the_models_the_router_has_loaded(fake, monkeypatch, capsys):
+    _router_mode()
+    plan = start.run(timeout=20).plan
+    assert _states() == {
+        "good": "unloaded",
+        "broken": "unloaded",
+        "mute": "unloaded",
+        "deaf": "unloaded",
+    }
+    code, stdout, _ = _main(["status"], monkeypatch, capsys)
+    assert code == 0
+    assert "loaded:  none yet" in stdout.splitlines()
+    assert "models:  good, broken, mute, deaf" in stdout.splitlines()
+
+    server.chat(plan.url, {"model": "mute", "messages": []})
+    assert _states()["mute"] == "loaded"
+    code, stdout, _ = _main(["status", "--json"], monkeypatch, capsys)
+    listed = json.loads(stdout)["models"]
+    assert {"name": "mute", "state": "loaded"} in listed and len(listed) == 4
+    code, stdout, _ = _main(["status"], monkeypatch, capsys)
+    assert "loaded:  mute" in stdout.splitlines()
+
+
+@needs_tmux
+def test_status_of_a_router_llmctl_did_not_start_lists_its_models(fake):
+    _router_mode()
+    plan = start.run(timeout=20).plan
+    server.chat(plan.url, {"model": "good", "messages": []})
+    (config.state_dir() / "server.json").unlink()  # as if another program had started it
+    current = status.run()
+    assert (current.state, current.managed, current.file, current.ctx) == (
+        "running",
+        False,
+        None,
+        None,
+    )
+    assert [(m.name, m.state) for m in current.models][:2] == [
+        ("good", "loaded"),
+        ("broken", "unloaded"),
+    ]
+
+
+@needs_tmux
+def test_status_of_a_router_still_starting_lists_the_planned_models(fake, monkeypatch):
+    _router_mode()
+    start.run(timeout=20)
+    monkeypatch.setattr(server, "probe", lambda url: None)
+    current = status.run()
+    assert current.state == "loading"
+    assert [(m.name, m.state) for m in current.models] == [
+        ("good", None),
+        ("broken", None),
+        ("mute", None),
+        ("deaf", None),
+    ]
+
+
+@needs_tmux
+def test_status_of_a_single_server_has_no_models_field(fake, monkeypatch, capsys):
+    _router_mode()  # a named model still gets a server of its own
+    start.run("good", timeout=20)
+    assert status.run().models is None
+    code, stdout, _ = _main(["status", "--json"], monkeypatch, capsys)
+    assert code == 0 and "models" not in json.loads(stdout)
+    code, stdout, _ = _main(["status"], monkeypatch, capsys)
+    assert "loaded:" not in stdout and "models:" not in stdout
+
+
+def test_a_router_that_will_not_list_its_models_lists_none(monkeypatch):
+    def answers(url, timeout=2.0):
+        if url.endswith("/health"):
+            return {"status": "ok"}
+        if url.endswith("/props"):
+            return {"role": "router", "model_path": "none"}
+        raise OSError("refused")
+
+    monkeypatch.setattr(server, "_get", answers)
+    assert server.probe("http://x").models == []
+    assert server.router_models("http://x") is None
