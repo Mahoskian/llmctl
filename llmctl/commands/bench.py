@@ -116,6 +116,13 @@ def tools(*, host: str | None = None, port: int | None = None) -> ToolCheck:
             f"no server is answering at {status.url} (state: {status.state})",
             code=ErrorCode.NOT_RUNNING,
         )
+    # A router answers only a request that names one of its models, which the check does not.
+    if status.models is not None:
+        raise LlmctlError(
+            "the server is a router",
+            code=ErrorCode.MODEL_RUNNING,
+            hint="start one model instead: 'llmctl start <model>'",
+        )
     return toolcheck.run(status.url)
 
 

@@ -455,6 +455,18 @@ def test_a_running_router_keeps_its_models_from_bench_and_remove(fake):
     assert "good" in config.load().models
 
 
+@needs_tmux
+def test_bench_tools_refuses_a_router(fake, monkeypatch, capsys):
+    _router_mode()
+    start.run(timeout=20)
+    line = "error: the server is a router; start one model instead: 'llmctl start <model>'\n"
+    assert _main(["bench", "tools"], monkeypatch, capsys) == (4, "", line)
+    (config.state_dir() / "server.json").unlink()  # nor one llmctl did not start
+    with pytest.raises(LlmctlError, match="the server is a router") as error:
+        bench.tools()
+    assert error.value.code is ErrorCode.MODEL_RUNNING
+
+
 # ---------------------------------------------------------------- status
 
 
