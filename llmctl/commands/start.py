@@ -18,12 +18,13 @@ from ..ui.console import emit, json_option
 
 class StartCommand(TyperCommand):
     """`start`, whose model may be left out only in router mode: otherwise it is run bare
-    for its help and refuses a missing model as it always has."""
+    for its help and refuses a missing model as it always has. A config that states
+    another mode than single, but fails to load, is reported once the command runs."""
 
     def parse_args(self, ctx, args: list[str]) -> list[str]:
         try:
-            single = config.mode() != "router"
-        except LlmctlError:  # a config it cannot read fails once the command runs
+            single = config.mode() == "single"
+        except LlmctlError:  # no mode can be read: as without router mode
             single = True
         self.no_args_is_help = single
         for param in self.params:

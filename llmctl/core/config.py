@@ -189,9 +189,15 @@ def load(path: Path | None = None) -> Config:
 
 
 def mode() -> str:
-    """The configured mode, read without writing a config that does not exist yet."""
+    """The mode the config file states, read without writing a config that does not exist
+    yet, and without checking the rest of the file, nor the mode itself."""
     path = config_path()
-    return parse_raw(read(path)).mode if path.exists() else "single"
+    if not path.exists():
+        return "single"
+    try:
+        return str(tomllib.loads(read(path)).get("mode", "single"))
+    except tomllib.TOMLDecodeError as exc:
+        raise LlmctlError(f"bad config file: {exc}", code=ErrorCode.BAD_CONFIG) from exc
 
 
 def read(path: Path | None = None) -> str:

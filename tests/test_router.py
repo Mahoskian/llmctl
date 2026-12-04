@@ -336,6 +336,17 @@ def test_a_bare_start_with_a_config_it_cannot_read_prints_its_help():
     assert "Usage: llmctl start [OPTIONS] {name}" in out.output
 
 
+@pytest.mark.parametrize("mode", ['"router"', '"both"'])
+def test_a_bare_start_with_a_mode_and_a_bad_config_reports_the_config(mode, monkeypatch, capsys):
+    path = config.config_path()
+    path.write_text(f'mode = {mode}\nport = "x"\n' + path.read_text().replace("port = 8080\n", ""))
+    code, stdout, stderr = _main(["start"], monkeypatch, capsys)
+    assert (code, stdout) == (5, "")
+    assert stderr.startswith("error: bad config file:") and "port" in stderr
+    code, stdout, _ = _main(["start", "--json"], monkeypatch, capsys)
+    assert (code, json.loads(stdout)["error"]["code"]) == (5, "bad_config")
+
+
 def test_in_router_mode_the_model_is_optional():
     _router_mode()
     out = runner.invoke(app, ["start", "--help"], prog_name="llmctl")
