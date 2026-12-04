@@ -58,7 +58,7 @@ def root(
 
 
 # The server's lifecycle stays flat: these are typed constantly.
-app.command("start", no_args_is_help=True)(start.command)
+app.command("start", cls=start.StartCommand)(start.command)
 app.command("stop")(stop.command)
 app.command("restart")(restart.command)
 app.command("status")(status.command)

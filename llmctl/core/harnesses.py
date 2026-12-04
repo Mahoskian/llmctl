@@ -6,6 +6,9 @@ import os
 import re
 import shutil
 
+from pydantic import BaseModel, ValidationError
+from pydantic_core import PydanticSerializationError
+
 from . import config
 from .errors import ErrorCode
 from .models import (
@@ -77,19 +80,73 @@ def resolve(argv: list[str], settings: HarnessEnv) -> tuple[str, list[str]]:
     return argv[0], command + argv[1:]
 
 
-def open_session(name: str, command: list[str], settings: HarnessEnv) -> HarnessSession:
-    """Open `command` in the harness's tmux session, or find it already open."""
+class _Opened(BaseModel):
+    """What a harness's session was opened with, kept on the session itself."""
+
+    model: str
+    command: list[str] | None  # None when it was too long to keep, or not UTF-8
+
+
+# The session's tag that holds it, as a JSON object: that ends in "}", never in the ";"
+# at which tmux would split its command line.
+_TAG = "llmctl-harness"
+# tmux refuses a call of more than about 16 KiB, and the tag shares one with the session's
+# folder (at most 4 KiB). JSON doubles each quote and backslash of the command, so a tag
+# longer than this keeps the model alone, and a harness opens whenever its command fits.
+_TAG_MAX = 8192
+
+
+def _opened(session: TmuxSession) -> _Opened | None:
+    """What `session` was opened with, or None if llmctl did not keep it there."""
+    try:
+        return _Opened.model_validate_json(session.tag(_TAG) or "")
+    except ValidationError:
+        return None
+
+
+def open_session(
+    name: str, command: list[str], settings: HarnessEnv, *, model: str | None = None
+) -> HarnessSession:
+    """Open `command` in the harness's tmux session, or find it already open.
+
+    An open session is given back as it was opened, with the command its pane runs if that
+    was short enough to keep. One opened for another model is refused: it keeps running
+    what it runs. One llmctl kept no record of (opened by hand, or by an older llmctl) is
+    given back only to a run that asked for no `model`: what it runs is unknown.
+    """
     cfg = config.load()
     session = session_for(cfg, name)
     cwd = os.getcwd()
     if session.exists():
-        return HarnessSession(
-            name=name, session=session.name, command=command, cwd=cwd, created=False
-        )
+        opened = _opened(session)
+        if opened is None and model is None:
+            return HarnessSession(
+                name=name, session=session.name, command=command, cwd=cwd, created=False
+            )
+        if opened is None:
+            raise LlmctlError(
+                f"no record of what harness '{name}' runs",
+                code=ErrorCode.ALREADY_RUNNING,
+                hint=f"'tmux attach -t {session.name}' or 'llmctl harness stop {name}'",
+            )
+        if opened.model != settings.model:
+            raise LlmctlError(
+                f"harness '{name}' runs model '{opened.model}'",
+                code=ErrorCode.ALREADY_RUNNING,
+                hint=f"'llmctl harness stop {name}' first",
+            )
+        kept = opened.command or command
+        return HarnessSession(name=name, session=session.name, command=kept, cwd=cwd, created=False)
     if shutil.which(command[0]) is None:
         raise LlmctlError(f"command not found: {command[0]}", code=ErrorCode.COMMAND_NOT_FOUND)
     try:
-        session.create_interactive(command, cwd=cwd, env=settings.variables)
+        tag = _Opened(model=settings.model, command=command).model_dump_json()
+    except PydanticSerializationError:  # a word that is not UTF-8, such as a file name
+        tag = None
+    if tag is None or len(tag.encode()) > _TAG_MAX:
+        tag = _Opened(model=settings.model, command=None).model_dump_json()
+    try:
+        session.create_interactive(command, cwd=cwd, env=settings.variables, tags={_TAG: tag})
     except SessionExists as exc:  # another run opened it since the check above
         raise LlmctlError(
             f"harness '{name}' is already open in tmux",

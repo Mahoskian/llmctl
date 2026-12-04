@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import shutil
 import subprocess
+from collections.abc import Iterable
 from pathlib import Path
 
 from .models import GpuCard, GpuInfo, GpuProcess
@@ -64,12 +65,45 @@ def info() -> GpuInfo | None:
     return GpuInfo(cards=cards, processes=list(processes.values()))
 
 
-def rss_mib(pid: int) -> int | None:
-    """Resident memory of `pid` in MiB."""
+def total_rss_mib(pids: Iterable[int]) -> int | None:
+    """Resident memory of all of `pids` in MiB, or None if none of them has any."""
+    sizes = [kib for pid in pids if (kib := _rss_kib(pid)) is not None]
+    return sum(sizes) // 1024 if sizes else None
+
+
+def _rss_kib(pid: int) -> int | None:
     try:
         for line in Path(f"/proc/{pid}/status").read_text().splitlines():
             if line.startswith("VmRSS:"):
-                return int(line.split()[1]) // 1024
+                return int(line.split()[1])
     except (OSError, ValueError, IndexError):
         pass
     return None
+
+
+def family(pid: int) -> set[int]:
+    """`pid`, the processes it started, the ones they started, and so on."""
+    children: dict[int, list[int]] = {}
+    try:
+        listed = [int(entry.name) for entry in Path("/proc").iterdir() if entry.name.isdigit()]
+    except OSError:
+        listed = []
+    for child in listed:
+        if (parent := _parent(child)) is not None:
+            children.setdefault(parent, []).append(child)
+    found, todo = {pid}, [pid]
+    while todo:
+        for child in children.get(todo.pop(), []):
+            if child not in found:
+                found.add(child)
+                todo.append(child)
+    return found
+
+
+def _parent(pid: int) -> int | None:
+    try:
+        # The name in parentheses may hold spaces and parentheses itself: the fields follow
+        # its last ")", the parent's pid second among them.
+        return int(Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()[1])
+    except (OSError, ValueError, IndexError):
+        return None

@@ -63,3 +63,18 @@ def test_the_slot_fields_the_readme_names_are_in_the_plan_and_status_schemas(mac
         assert field in plan and field in status
     assert "`parallel = 2` in a model's `[models.<name>]` table" in README
     assert "`llmctl start <model> --parallel 2`, which wins over the setting" in README
+
+
+def test_the_router_fields_the_readme_names_are_in_the_plan_and_status_schemas(
+    machine_interface,
+):
+    commands = machine_interface["commands"]
+    listed = commands["status"]["$defs"]["RouterModel"]["properties"]
+    text = " ".join(README.split())  # the phrases may break across lines
+    assert "`models` holds each one's `name` and `state`" in text
+    assert "an `exit_code` once a load of it has failed" in text
+    assert list(listed) == ["name", "state", "exit_code"]
+    assert "models" in commands["status"]["properties"]
+    assert "models" not in commands["status"]["required"]  # left out for one model
+    assert '`mode = "router"` at the top of the config' in text
+    assert "presets" in commands["start"]["$defs"]["RouterPlan"]["properties"]

@@ -366,7 +366,7 @@ def test_status_shows_each_card_when_there_are_several(fake, nvidia_smi):
 def test_gpu_info_survives_a_missing_nvidia_smi(monkeypatch):
     monkeypatch.setattr("shutil.which", lambda _name: None)
     assert gpu.info() is None
-    assert gpu.rss_mib(2**30) is None
+    assert gpu.total_rss_mib([2**30]) is None
 
 
 @pytest.mark.parametrize(

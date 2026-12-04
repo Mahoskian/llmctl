@@ -28,6 +28,7 @@ from ..core.models import (
     JobList,
     JobPrune,
     LlmctlError,
+    ServerStatus,
     StreamEvent,
     StreamJob,
     StreamResult,
@@ -60,12 +61,20 @@ app.add_typer(jobs_app, name="jobs")
 # Everything after the first positional belongs to the harness, flags included.
 PASS_THROUGH = {"allow_interspersed_args": False, "ignore_unknown_options": True}
 
+_MODEL_HELP = "The model its requests are for: one of a router's, which a router needs."
+
 # About 270 years; much more and the cut-off date falls before the year 1.
 PRUNE_MAX_DAYS = 100_000
 
 
-def env(*, host: str | None = None, port: int | None = None) -> HarnessEnv:
-    """The variables an OpenAI-compatible tool needs to talk to the server."""
+def env(
+    *, host: str | None = None, port: int | None = None, model: str | None = None
+) -> HarnessEnv:
+    """The variables an OpenAI-compatible tool needs to talk to the server.
+
+    `model` names the model its requests are for: one of a router's models, which a
+    router needs, or the model a server of one model serves, which it may leave out.
+    """
     status = Controller(config.load()).status(host=host, port=port)
     if status.state == "stopped":
         raise LlmctlError(
@@ -73,7 +82,7 @@ def env(*, host: str | None = None, port: int | None = None) -> HarnessEnv:
             code=ErrorCode.NOT_RUNNING,
             hint="start one with 'llmctl start'",
         )
-    model = server.model_id(status.url) or status.model or "local"
+    model = _model(status, model)
     base = f"{status.url}/v1"
     return HarnessEnv(
         url=base,
@@ -85,6 +94,32 @@ def env(*, host: str | None = None, port: int | None = None) -> HarnessEnv:
             "OPENAI_MODEL": model,
         },
     )
+
+
+def _model(status: ServerStatus, model: str | None) -> str:
+    """The model id requests to the server in `status` are to name, picked by `model`."""
+    if status.models is not None:  # a router: each request names the model it is for
+        names = ", ".join(listed.name for listed in status.models) or "none"
+        if model is None:
+            raise LlmctlError(
+                "the server is a router of several models: name one with --model",
+                code=ErrorCode.INVALID_ARGUMENT,
+                hint=f"its models: {names}",
+            )
+        if model not in {listed.name for listed in status.models}:
+            raise LlmctlError(
+                f"the router has no model '{model}' (known: {names})",
+                code=ErrorCode.MODEL_NOT_FOUND,
+            )
+        return model
+    served = server.model_id(status.url) or status.model or "local"
+    if model is not None and model not in (served, status.model):
+        raise LlmctlError(
+            f"the server serves '{served}', not '{model}'",
+            code=ErrorCode.MODEL_NOT_FOUND,
+            hint='start that model instead, or a router of every model (mode = "router")',
+        )
+    return served
 
 
 def list_() -> HarnessList:
@@ -102,6 +137,7 @@ def run(
     *,
     host: str | None = None,
     port: int | None = None,
+    model: str | None = None,
     tmux: bool = True,
     attach: bool = True,
 ) -> HarnessSession | None:
@@ -114,13 +150,14 @@ def run(
     terminal closing) in the current directory, and attaches to it; an already
     open session is attached to instead of started twice. With `attach` off the
     session is returned without taking over the terminal. With `tmux` off the
-    harness replaces this process and nothing is returned.
+    harness replaces this process and nothing is returned. `model` picks the
+    model, as `env()` does.
     """
     if not argv:
         raise LlmctlError(
             "nothing to run: give a harness name or a command", code=ErrorCode.INVALID_ARGUMENT
         )
-    settings = env(host=host, port=port)
+    settings = env(host=host, port=port, model=model)
     name, command = harnesses.resolve(argv, settings)
     if not tmux:
         if shutil.which(command[0]) is None:
@@ -128,7 +165,7 @@ def run(
         os.environ.update(settings.variables)
         os.execvp(command[0], command)
         return None
-    session = harnesses.open_session(name, command, settings)
+    session = harnesses.open_session(name, command, settings, model=model)
     if attach:
         harnesses.session_for(config.load(), name).attach()
     return session
@@ -150,6 +187,7 @@ def ask(
     extra: list[str] | None = None,
     host: str | None = None,
     port: int | None = None,
+    model: str | None = None,
     on_event: Callable[[dict[str, Any]], None] | None = None,
     on_job: Callable[[str], None] | None = None,
 ) -> AskResult:
@@ -165,9 +203,9 @@ def ask(
     passed to it as it is written, and it returns once the task is over, even
     with `detach`; `on_job` is given the job's id before the first event. Its
     `warnings` name any other job still running on the same server, which makes
-    both slow.
+    both slow. `model` picks the model, as `env()` does.
     """
-    settings = env(host=host, port=port)
+    settings = env(host=host, port=port, model=model)
     job = jobs.build(
         name, prompt, settings, resume=resume, approval=approval, worktree=worktree, extra=extra
     )
@@ -252,6 +290,7 @@ def run_command(
     argv: list[str] = typer.Argument(None, help="A harness name (see `list`) or a command."),
     port: int | None = typer.Option(None, "--port", "-p"),
     host: str | None = typer.Option(None, "--host"),
+    model: str | None = typer.Option(None, "--model", "-m", help=_MODEL_HELP),
     tmux: bool = typer.Option(True, "--tmux/--no-tmux", help="Open it in its own tmux session."),
     detach: bool = typer.Option(False, "--detach", "-d", help="Start it without attaching."),
     as_json: bool = json_option("Machine-readable output (with -d)."),
@@ -265,7 +304,7 @@ def run_command(
     Options for llmctl itself go before the harness name. Detach with Ctrl-b d;
     running it again re-attaches.
     """
-    result = run(argv or [], host=host, port=port, tmux=tmux, attach=not detach)
+    result = run(argv or [], host=host, port=port, model=model, tmux=tmux, attach=not detach)
     if result is not None:
         emit(result, as_json, views.show_harness_session)
 
@@ -311,6 +350,7 @@ def ask_command(
     stream: bool = _STREAM,
     port: int | None = typer.Option(None, "--port", "-p"),
     host: str | None = typer.Option(None, "--host"),
+    model: str | None = typer.Option(None, "--model", "-m", help=_MODEL_HELP),
     as_json: bool = json_option(),
 ) -> None:
     """Hand a harness one task and get its answer, with no terminal involved.
@@ -329,6 +369,7 @@ def ask_command(
         detach=detach,
         host=host,
         port=port,
+        model=model,
         on_event=_print_event if stream else None,
         on_job=_print_job if stream else None,
     )
@@ -426,13 +467,14 @@ def cancel_command(
 def env_command(
     port: int | None = typer.Option(None, "--port", "-p"),
     host: str | None = typer.Option(None, "--host"),
+    model: str | None = typer.Option(None, "--model", "-m", help=_MODEL_HELP),
     as_json: bool = json_option(),
 ) -> None:
     """Print the variables that point a harness at the server.
 
     Load them into your shell with: eval "$(llmctl harness env)"
     """
-    emit(env(host=host, port=port), as_json, views.show_env)
+    emit(env(host=host, port=port, model=model), as_json, views.show_env)
 
 
 @app.command("add", no_args_is_help=True, context_settings=PASS_THROUGH)

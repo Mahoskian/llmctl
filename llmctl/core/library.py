@@ -13,8 +13,10 @@ from .models import (
     LlmctlError,
     PruneResult,
     RemoveResult,
+    RouterPlan,
     ScanEntry,
     ScanResult,
+    ServePlan,
 )
 
 DEFAULT_SCAN_DIR = Path("~/.lmstudio/models")
@@ -125,9 +127,16 @@ def remove(name: str, *, delete_files: bool = False) -> RemoveResult:
         )
     controller = Controller(cfg)
     record = controller.record() if controller.session.exists() else None
-    if record is not None and record.plan.model == name:
+    plan = record.plan if record is not None else None
+    if isinstance(plan, ServePlan) and plan.model == name:
         raise LlmctlError(
             f"'{name}' is running",
+            code=ErrorCode.MODEL_RUNNING,
+            hint="stop it first with 'llmctl stop'",
+        )
+    if isinstance(plan, RouterPlan) and name in {model.name for model in plan.models}:
+        raise LlmctlError(
+            f"'{name}' is served by the running router",
             code=ErrorCode.MODEL_RUNNING,
             hint="stop it first with 'llmctl stop'",
         )

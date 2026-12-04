@@ -74,13 +74,23 @@ args = ["-ctk", "q8_0", "-ctv", "q8_0"]
 FAKE_SERVER = '''#!{python}
 """Pretends to be llama-server: answers /health and /props, or crashes on --crash.
 
-On --deaf it ignores SIGINT, so only killing its session stops it."""
+On --deaf it ignores SIGINT, so only killing its session stops it. Given no -m it is a
+router of the models in its --models-preset file, each loaded by the first request
+that names it, answering as llama-server's router does."""
 import json, signal, sys
 from http.server import BaseHTTPRequestHandler, HTTPServer
+from urllib.parse import parse_qs, urlsplit
 
 args = sys.argv[1:]
 value = lambda flag: args[args.index(flag) + 1]
 log = open(value("--log-file"), "a")
+router = "-m" not in args
+# Name -> state, in the file's order: "unloaded" until a request names it.
+models = {{}}
+if router:
+    for line in open(value("--models-preset")):
+        if line.startswith("["):
+            models[line.strip()[1:-1]] = "unloaded"
 if "--crash" in args:
     log.write("loading model\\nCUDA error: out of memory\\n")
     log.close()
@@ -93,7 +103,25 @@ log.flush()
 
 
 class Handler(BaseHTTPRequestHandler):
+    def answer(self, body, code=200):
+        data = json.dumps(body).encode()
+        self.send_response(code)
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
     def do_GET(self):
+        path = urlsplit(self.path).path
+        if router and path in ("/models", "/v1/models"):
+            listed = [{{"id": n, "status": {{"value": s}}}} for n, s in models.items()]
+            return self.answer({{"data": listed, "object": "list"}})
+        if router and path == "/props" and not parse_qs(urlsplit(self.path).query):
+            return self.answer({{
+                "role": "router",
+                "model_alias": "llama-server",
+                "model_path": "none",
+                "default_generation_settings": {{"params": {{}}, "n_ctx": 0}},
+            }})
         if self.path == "/health":
             body = {{"status": "ok"}}
         elif self.path == "/v1/models":
@@ -117,6 +145,12 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         request = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        if router:
+            name = request.get("model", "")
+            if name not in models:
+                why = f"model '{{name}}' not found" if name else "model name is missing"
+                return self.answer({{"error": {{"code": 400, "message": why}}}}, 400)
+            models[name] = "loaded"
         if "tools" in request and "--no-tools" not in args:
             arguments = json.dumps({{"path": "/etc/hostname"}})
             call = {{"function": {{"name": "read_file", "arguments": arguments}}}}

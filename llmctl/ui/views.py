@@ -24,6 +24,8 @@ from ..core.models import (
     ModelList,
     PruneResult,
     RemoveResult,
+    RouterModel,
+    RouterPlan,
     ScanResult,
     SchemaDocument,
     ServePlan,
@@ -83,8 +85,15 @@ def show_models(result: ModelList) -> None:
         _plain("Some files are missing; 'llmctl model prune' removes those entries.")
 
 
-def show_plan(result: ServePlan) -> None:
+def show_plan(result: ServePlan | RouterPlan) -> None:
     _plain(shlex.join(result.command))
+    if isinstance(result, RouterPlan):
+        # As shell comments, so the output stays a command a shell takes. Run by hand, that
+        # command reads the file as the last real start wrote it: a dry run writes nothing.
+        _plain(f"# {result.presets_file}, written at start:")
+        for line in result.presets.splitlines():
+            _plain(f"#   {line}" if line else "#")
+        return
     if result.parallel > 1:
         # A shell comment, so the plan still runs when piped to a shell.
         if result.slot_ctx is None:  # ctx 0: the model sets the context
@@ -95,7 +104,9 @@ def show_plan(result: ServePlan) -> None:
 
 def show_start(result: StartResult) -> None:
     plan = result.plan
-    if result.state == "running":
+    if isinstance(plan, RouterPlan):
+        _show_router_start(result, plan)
+    elif result.state == "running":
         console.print(
             f"[green]{plan.model} is running[/] at {plan.url} "
             f"(context {plan.ctx:,}, loaded in {result.load_seconds}s)",
@@ -109,12 +120,35 @@ def show_start(result: StartResult) -> None:
         )
     else:
         console.print(f"[red]{plan.model} failed to start.[/] Last log lines:", highlight=False)
-        for line in result.log_tail:
-            _plain(f"  {line}")
-        _plain(f"full log: {result.log_path}")
+        _show_log_tail(result)
 
     for warning in result.warnings:
         console.print(f"[yellow]warning:[/] {warning}", highlight=False)
+
+
+def _show_router_start(result: StartResult, plan: RouterPlan) -> None:
+    names = ", ".join(model.name for model in plan.models)
+    if result.state == "running":
+        console.print(
+            f"[green]The router is running[/] at {plan.url} (up in {result.load_seconds}s), "
+            f"serving {escape(names)}. Each loads on the first request that names it.",
+            highlight=False,
+        )
+    elif result.state == "loading":
+        console.print(
+            f"[yellow]The router is still starting[/] at {plan.url}. "
+            "Check with 'llmctl status' or watch with 'llmctl attach'.",
+            highlight=False,
+        )
+    else:
+        console.print("[red]The router failed to start.[/] Last log lines:", highlight=False)
+        _show_log_tail(result)
+
+
+def _show_log_tail(result: StartResult) -> None:
+    for line in result.log_tail:
+        _plain(f"  {line}")
+    _plain(f"full log: {result.log_path}")
 
 
 def show_stop(result: StopResult) -> None:
@@ -135,6 +169,10 @@ def show_status(result: ServerStatus) -> None:
     if result.parallel and result.parallel > 1:
         share = f" ({result.slot_ctx:,} context each)" if result.slot_ctx else ""
         rows.append(("slots", f"{result.parallel}{share}"))
+    if result.models is not None:  # a router
+        loaded = [model.name for model in result.models if model.state == "loaded"]
+        rows.append(("loaded", ", ".join(loaded) or "none yet"))
+        rows.append(("models", ", ".join(_router_model(model) for model in result.models)))
     if result.uptime_seconds is not None:
         rows.append(("uptime", _duration(result.uptime_seconds)))
     rows += [("session", result.session), ("log", result.log_path)]
@@ -154,6 +192,16 @@ def show_status(result: ServerStatus) -> None:
                 _plain(f"{f'gpu {card.index}:':<8} {card.name}, {used}")
     if not result.managed:
         _plain("This server was not started by llmctl, so stop/restart/attach do not apply.")
+
+
+def _router_model(model: RouterModel) -> str:
+    """A router's model, with its state when it is neither loaded, which `loaded` says,
+    nor unloaded, the state of every model nothing has asked for yet."""
+    if model.exit_code is not None:
+        return f"{model.name} (failed to load, exit code {model.exit_code})"
+    if model.state in ("loaded", "unloaded", None):
+        return model.name
+    return f"{model.name} ({model.state})"
 
 
 def show_logs(result: LogTail) -> None:
