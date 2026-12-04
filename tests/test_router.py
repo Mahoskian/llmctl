@@ -6,7 +6,9 @@ from __future__ import annotations
 import json
 import os
 import shutil
+import signal
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -542,35 +544,60 @@ def test_a_router_that_will_not_list_its_models_lists_none(monkeypatch):
     assert server.router_models("http://x") is None
 
 
-def test_the_vram_of_the_servers_a_router_starts_is_its_own(monkeypatch):
-    # The router holds no VRAM; the server it starts for a model does, and is no other program.
-    child = subprocess.Popen(["sleep", "30"])
+def _child(*code: str) -> subprocess.Popen:
+    """A Python process of this one, started once it has run `code`."""
+    script = "import sys, time\n" + "\n".join(code) + "\nprint('ready', flush=True)\ntime.sleep(30)"
+    child = subprocess.Popen([sys.executable, "-c", script], stdout=subprocess.PIPE, text=True)
+    assert child.stdout.readline() == "ready\n"
+    return child
+
+
+def test_the_memory_of_the_servers_a_router_starts_is_its_own(monkeypatch):
+    # The router holds no model; the servers it starts for its models do, and are no
+    # other program. Two of them, so the whole is the sum, not one of them.
+    children = [_child("held = b'x' * (64 << 20)") for _ in range(2)]
     try:
         controller = Controller(config.load())
         monkeypatch.setattr(TmuxSession, "pid", lambda self: os.getpid())
         card = GpuInfo(
             cards=[GpuCard(index=0, name="card", used_mib=9000, total_mib=24000)],
             processes=[
-                GpuProcess(pid=child.pid, name="llama-server", vram_mib=6000),
+                GpuProcess(pid=children[0].pid, name="llama-server", vram_mib=6000),
+                GpuProcess(pid=children[1].pid, name="llama-server", vram_mib=2000),
                 GpuProcess(pid=os.getppid(), name="other", vram_mib=500),
             ],
         )
         monkeypatch.setattr(gpu, "info", lambda: card)
         resources = controller.resources()
-        assert resources.vram_mib == 6000
+        assert resources.vram_mib == 8000
         assert [p.name for p in resources.others] == ["other"]
+        assert resources.ram_mib >= gpu.rss_mib(os.getpid()) + 2 * 64
     finally:
+        for child in children:
+            child.terminate()
+            child.wait()
+
+
+def test_a_family_is_a_process_and_all_it_started():
+    child = _child("import subprocess", "grand = subprocess.Popen(['sleep', '30'])")
+    grandchildren = gpu.family(child.pid) - {child.pid}
+    try:
+        assert len(grandchildren) == 1
+        assert {child.pid, *grandchildren} <= gpu.family(os.getpid())
+        assert gpu.family(child.pid) & {os.getpid()} == set()
+        assert gpu.family(2**22 + 1) == {2**22 + 1}  # no such process: itself alone
+    finally:
+        for pid in grandchildren:
+            os.kill(pid, signal.SIGTERM)
         child.terminate()
         child.wait()
 
 
-def test_descends_follows_the_parents():
-    child = subprocess.Popen(["sleep", "30"])
+def test_the_parent_is_read_past_a_name_that_holds_parentheses():
+    child = _child("open('/proc/self/comm', 'w').write('a) b 1 (c')")
     try:
-        assert gpu.descends(child.pid, os.getpid())
-        assert gpu.descends(os.getpid(), os.getpid())
-        assert not gpu.descends(os.getpid(), child.pid)
-        assert not gpu.descends(2**22 + 1, os.getpid())  # no such process
+        assert Path(f"/proc/{child.pid}/comm").read_text() == "a) b 1 (c\n"
+        assert gpu._parent(child.pid) == os.getpid()
     finally:
         child.terminate()
         child.wait()

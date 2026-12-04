@@ -151,13 +151,14 @@ class Controller:
         pid = self.session.pid()
         if pid is None:
             return None
-        result = Resources(ram_mib=gpu.rss_mib(pid))
+        # A router holds no model itself: the servers it starts for its models do.
+        family = gpu.family(pid)
+        result = Resources(ram_mib=gpu.total_rss_mib(family))
         card = gpu.info()
         if card is not None:
             result.gpu_used_mib, result.gpu_total_mib = card.used_mib, card.total_mib
             result.gpus = card.cards
-            # A router holds no VRAM itself: the servers it starts for its models do.
-            mine = [p for p in card.processes if gpu.descends(p.pid, pid)]
+            mine = [p for p in card.processes if p.pid in family]
             result.vram_mib = sum(p.vram_mib for p in mine) if mine else None
             result.others = [p for p in card.processes if p not in mine]
         return result
