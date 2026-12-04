@@ -190,8 +190,9 @@ it is up), and for a server llmctl started `ctx` stays the whole context. For a
 server llmctl did not start, `parallel` and `slot_ctx` are null and `ctx` is what
 that server reports, which is one slot's share if it has several. A model with
 `ctx = 0` leaves the context to the model, so no share is given: `slot_ctx` is null,
-and with more than one slot `status` gives `ctx` as 0. `restart` keeps the slots the server was started with; `bench run` starts its
-server with one slot whatever the setting, as it sends one request at a time.
+and with more than one slot `status` gives `ctx` as 0. `restart` keeps the slots
+the server was started with; `bench run` starts its server with one slot whatever
+the setting, as it sends one request at a time.
 
 `harness ask` reads a harness's output as stream-json events (what Qwen Code
 prints) unless its `[harnesses.<name>]` table sets `output = "text"`, which takes
