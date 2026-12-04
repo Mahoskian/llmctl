@@ -1,8 +1,9 @@
 # Backlog
 
-Findings logged while the machine-contract epic (#2) ran. Each was found by a
-review, judged outside the task at hand, and left unfixed. None has an issue yet.
-Unless marked "new", the behaviour predates the epic.
+Findings logged while the machine-contract epic (#2) and the runtime epic (#4) ran.
+Each was found by a review, judged outside the task at hand, and left unfixed. None
+has an issue yet. Unless marked "new", the behaviour predates the epic it was found
+in. Sections 1 to 6 come from #2, section 7 from #4.
 
 ## 1. Job control gaps
 
@@ -119,7 +120,83 @@ Fits the runtime epic (#4).
 - The module docstring of `llmctl/cli.py` still says every command takes `--json`.
 - The `StreamJob` docstring in `core/models.py` still says its job can be cancelled.
 
+## 7. Found while the runtime epic (#4) ran
+
+### Stop and status
+
+- `stop` waits for the tmux session to disappear (`controller.py`), so with
+  `remain-on-exit` or a split server window a server that exits gracefully on SIGINT
+  is still reported `forced` after the full timeout.
+- A forced stop returns right after `kill-session`, before the server process has
+  exited, so the port can still answer for a moment and `status` can say `running`
+  just after a stop.
+- `TmuxSession.pid`, which `status` uses for the resource figures, takes the first
+  pane listed in the server window; after a split it can read another pane's
+  process. (`interrupt` picks the oldest pane since #25.)
+- When a server's record cannot be read, `status` says stop and restart do not
+  apply, but `llmctl stop` does stop it.
+- `stop` signals the pane's process group by pid. It assumes llmctl and the tmux
+  server share a PID namespace, and that a wrapper around the server (`script`,
+  `podman exec`, `ssh -t`) passes SIGINT on; a pane joined into the server window by
+  hand (`join-pane`) that is older than the server gets the signal instead.
+
+### Config edits
+
+- An edit is a read-modify-write with no lock and no atomic replace: two edits at
+  once, or a crash mid-write, can lose the file.
+- Any edit rewrites CRLF line endings as LF.
+- llmctl does not check the flags in a model's `args` against llama-server's
+  options: an unknown one fails at start, and under a router it stops every model.
+
+### GPU figures
+
+- A process whose `used_memory` nvidia-smi prints as `[N/A]` counts as 0 MiB instead
+  of unknown.
+- `gpu._query` splits nvidia-smi's CSV on every comma, so a process whose path holds
+  a comma gets a wrong name and 0 MiB.
+- Cards are numbered as nvidia-smi lists them, which can differ from llama-server's
+  `CUDA0`/`CUDA1` order.
+
+### Context and slots
+
+- For a server llmctl did not start, `status` shows one slot's share as `ctx`, not
+  the whole context: it reads `/props`, which reports per slot. Both `parallel` and
+  `slot_ctx` stay null there, though `/props` reports `total_slots`.
+- A bench against a server that is already running with several slots records the
+  whole planned context as its `ctx`, though each request gets one slot's share.
+- The planned per-slot context is the plain division; llama-server rounds each share
+  up to a multiple of 256, so `status` can show a little more than `--dry-run`.
+- A model whose `args` include `--kv-unified` gives every slot the whole context;
+  the plan does not account for it.
+- A negative `--ctx` is not refused. With several slots the plan shows no share,
+  but `status` of the running server shows the one the server reports. (new)
+- When `ctx` and `parallel` both come from the config, the refusal of more slots
+  than tokens still hints at `--ctx`. (new)
+
+### Harness
+
+- A reattach by `harness run` reports the caller's working directory, not the one
+  the session was opened in.
+- `harness run --json` with a command word that is not UTF-8 fails when it prints
+  the result, after the session is open.
+
+### Accepted limits of the tomlkit edits (new)
+
+Known when #26 merged, and named in its PR:
+
+- When another table splits an array of tables (`[[presets]]`), any edit regroups
+  it, and a comment above the second part moves with it. The data is unchanged.
+- A comment directly above a sub-table of a removed entry (`[models.a.notes]`),
+  when that sub-table is written after another table, stays behind and can read as
+  the next table's comment.
+- Comments directly above an inline-table entry or a dotted key stay when that
+  entry is removed; removing an inline entry leaves a double space.
+- `remove_table` shifts tomlkit's private key index (`Container._map`); a test
+  covers it, but tomlkit has no upper version bound.
+
 ## Repo settings
 
 - `main` has no branch protection. Requiring the `checks` workflow would stop a
-  merge on a failed run (as happened once with #17).
+  merge on a failed run (as happened once with #17), and on a run that never
+  started (as happened with #33, merged while GitHub Actions was degraded; its run
+  passed later).
