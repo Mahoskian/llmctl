@@ -21,6 +21,7 @@ Needs Python 3.12+, `tmux`, and a built `llama-server`. `nvidia-smi` is optional
 ```sh
 llmctl start qwen --ctx 32768     # start in the background, wait until loaded
 llmctl start qwen --parallel 2    # serve two requests at once, each with half the context
+llmctl start                      # with mode = "router": every model, from one server
 llmctl status                     # state, model, context, uptime, RAM and VRAM
 llmctl attach                     # watch it live (detach with Ctrl-b d)
 llmctl logs -f                    # the log file; survives a crash
@@ -71,6 +72,7 @@ llmctl harness jobs                                # recent tasks
 llmctl harness jobs prune                          # remove finished tasks over 30 days old
 llmctl harness jobs prune --days 7                 # ... or over 7; running ones always stay
 
+llmctl harness run -m qwen-q4 qwen  # against a router: the model its requests are for
 llmctl harness add mine my-agent --url {url} --model {model}
 llmctl harness run -- <command>   # any other command, with the variables set
 eval "$(llmctl harness env)"      # or just the variables: OPENAI_BASE_URL etc.
@@ -170,7 +172,7 @@ tmux and follows it, and stopping the stream leaves the task running.
 | What | Where |
 | --- | --- |
 | Server path, port, models, custom harnesses | `~/.config/llmctl/config.toml` (created on first run) |
-| Log, running-server record, harness jobs | `~/.local/state/llmctl/` |
+| Log, running-server record, router presets, harness jobs | `~/.local/state/llmctl/` |
 
 `llama-server` is looked up on `PATH` by default. To use a specific build, set
 `server` in the config or export `LLMCTL_SERVER=/path/to/llama-server`. A fresh
@@ -193,6 +195,28 @@ that server reports, which is one slot's share if it has several. A model with
 and with more than one slot `status` gives `ctx` as 0. `restart` keeps the slots
 the server was started with; `bench run` starts its server with one slot whatever
 the setting, as it sends one request at a time.
+
+**Router mode.** With `mode = "router"` at the top of the config, `llmctl start`
+with no model runs one llama-server as a router of every configured model, which
+loads a model on the first request that names it (and keeps up to four loaded,
+llama-server's default, unloading the one used least recently). At each start llmctl
+writes the router's presets file, `presets.ini` in the state folder, from the config:
+a section per model with its file, `ctx`, `parallel`, the headroom and its `args`, as
+a single server of it gets them. `--ctx`, `--parallel` and `--headroom` apply to every
+model, `--vision` loads each model's `mmproj`, and `start --dry-run` shows the file as
+comments under the command. Each flag in `args` becomes one key with at most one
+value, so a flag given twice or a value holding `;` or `#` is refused, and the
+settings llmctl writes win over the same flags in `args`. `llmctl start <model>` still
+starts that model on a server of its own; without the setting, `start` needs a model
+as before. `restart` writes the presets file again as it was at the start.
+
+`status` of a router gives no `model`, `file` or `ctx`: a `models` line lists the
+models it can serve and a `loaded` line those it has loaded. Under `--json`, `models`
+holds each one's `name` and `state` as the router gives it (`loaded`, `unloaded`,
+`loading`, ...); for a server of one model the field is left out. Every request to a
+router names its model, so `harness run`, `ask` and `env` take `--model` (`-m`), which
+a router needs; a server of one model takes no other name than its own. `bench run`
+refuses while a router runs, and `model remove` refuses a model it serves.
 
 `harness ask` reads a harness's output as stream-json events (what Qwen Code
 prints) unless its `[harnesses.<name>]` table sets `output = "text"`, which takes
