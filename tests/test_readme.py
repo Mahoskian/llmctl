@@ -52,3 +52,14 @@ def test_the_gpu_fields_the_readme_names_are_in_the_status_schema(machine_interf
     card = "(`index`, `name`, `used_mib`, `total_mib`)"
     assert card in README
     assert list(status["GpuCard"]["properties"]) == ["index", "name", "used_mib", "total_mib"]
+
+
+def test_the_slot_fields_the_readme_names_are_in_the_plan_and_status_schemas(machine_interface):
+    commands = machine_interface["commands"]
+    plan = commands["start"]["$defs"]["ServePlan"]["properties"]
+    status = commands["status"]["properties"]
+    for field in ("parallel", "slot_ctx", "ctx"):
+        assert f"`{field}`" in README
+        assert field in plan and field in status
+    assert "`parallel = 2` in a model's `[models.<name>]` table" in README
+    assert "`llmctl start <model> --parallel 2`, which wins over the setting" in README

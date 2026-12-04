@@ -22,6 +22,7 @@ def plan(
     host: str | None = None,
     port: int | None = None,
     headroom: int | None = None,
+    parallel: int | None = None,
     vision: bool = False,
 ) -> ServePlan:
     """How `name` would be served, without starting anything."""
@@ -33,7 +34,15 @@ def plan(
             f"unknown model '{name}' (known: {known})", code=ErrorCode.MODEL_NOT_FOUND
         )
     return server.plan(
-        cfg, name, model, ctx=ctx, host=host, port=port, headroom=headroom, vision=vision
+        cfg,
+        name,
+        model,
+        ctx=ctx,
+        host=host,
+        port=port,
+        headroom=headroom,
+        parallel=parallel,
+        vision=vision,
     )
 
 
@@ -44,6 +53,7 @@ def run(
     host: str | None = None,
     port: int | None = None,
     headroom: int | None = None,
+    parallel: int | None = None,
     vision: bool = False,
     wait: bool = True,
     timeout: float = START_TIMEOUT,
@@ -51,7 +61,9 @@ def run(
     """Start `name` in the background and, unless `wait` is off, wait until it
     answers. The result's state is running, loading (timed out or not waited
     for) or failed (it died while loading; `log_tail` says why)."""
-    serve_plan = plan(name, ctx=ctx, host=host, port=port, headroom=headroom, vision=vision)
+    serve_plan = plan(
+        name, ctx=ctx, host=host, port=port, headroom=headroom, parallel=parallel, vision=vision
+    )
     return Controller(config.load()).start(serve_plan, wait=wait, timeout=timeout)
 
 
@@ -78,6 +90,9 @@ def command(
     port: int | None = typer.Option(None, "--port", "-p"),
     host: str | None = typer.Option(None, "--host"),
     headroom: int | None = typer.Option(None, "--headroom", help="VRAM in MiB to leave free."),
+    parallel: int | None = typer.Option(
+        None, "--parallel", help="Requests served at once; each gets an equal share of the context."
+    ),
     vision: bool = typer.Option(False, "--vision", help="Load the model's image input component."),
     wait: bool = typer.Option(True, "--wait/--no-wait", help="Wait until the model has loaded."),
     timeout: float = typer.Option(START_TIMEOUT, "--timeout", help="Seconds to wait for loading."),
@@ -89,7 +104,15 @@ def command(
 ) -> None:
     """Start a model server in the background."""
     if dry_run or in_foreground:
-        serve_plan = plan(name, ctx=ctx, host=host, port=port, headroom=headroom, vision=vision)
+        serve_plan = plan(
+            name,
+            ctx=ctx,
+            host=host,
+            port=port,
+            headroom=headroom,
+            parallel=parallel,
+            vision=vision,
+        )
         if dry_run:
             emit(serve_plan, as_json, views.show_plan)
             return
@@ -100,6 +123,7 @@ def command(
         host=host,
         port=port,
         headroom=headroom,
+        parallel=parallel,
         vision=vision,
         wait=wait,
         timeout=timeout,

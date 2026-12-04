@@ -20,6 +20,7 @@ Needs Python 3.12+, `tmux`, and a built `llama-server`. `nvidia-smi` is optional
 
 ```sh
 llmctl start qwen --ctx 32768     # start in the background, wait until loaded
+llmctl start qwen --parallel 2    # serve two requests at once, each with half the context
 llmctl status                     # state, model, context, uptime, RAM and VRAM
 llmctl attach                     # watch it live (detach with Ctrl-b d)
 llmctl logs -f                    # the log file; survives a crash
@@ -176,14 +177,32 @@ tmux and follows it, and stopping the stream leaves the task running.
 config has no models: register them with `llmctl model scan --add` or
 `llmctl model add`. `XDG_CONFIG_HOME` and `XDG_STATE_HOME` are respected.
 
+**Slots.** A server answers one request at a time unless it has more slots:
+`parallel = 2` in a model's `[models.<name>]` table, or
+`llmctl start <model> --parallel 2`, which wins over the setting. The default is 1;
+a value below 1, or more slots than the context has tokens, is refused. llama-server
+divides the context between the slots, so with `ctx = 65536` and two slots each
+request gets 32,768 tokens (recent builds round a share up to a multiple of 256).
+With more than one slot, `start --dry-run` ends with a comment line giving the share
+and `status` adds a `slots` line. Under `--json` the plan and `status` hold
+`parallel` and `slot_ctx`, the share (in `status`, the one the server reports once
+it is up), and for a server llmctl started `ctx` stays the whole context. For a
+server llmctl did not start, `parallel` and `slot_ctx` are null and `ctx` is what
+that server reports, which is one slot's share if it has several. A model with
+`ctx = 0` leaves the context to the model, so no share is given: `slot_ctx` is null,
+and with more than one slot `status` gives `ctx` as 0. `restart` keeps the slots
+the server was started with; `bench run` starts its server with one slot whatever
+the setting, as it sends one request at a time.
+
 `harness ask` reads a harness's output as stream-json events (what Qwen Code
 prints) unless its `[harnesses.<name>]` table sets `output = "text"`, which takes
 the whole output as the answer. Any other value is read as text.
 
 `harness ask` warns when another job is still running on the same server, and
-names it: jobs that share a slot (a server llmctl starts has one) take turns, and
-each turn re-evaluates the prompt the other's turn pushed out of the cache. The
-warning is in the result's `warnings` under `--json`.
+names it: jobs that share a slot (a server llmctl starts has one unless the model's
+`parallel` setting or `start --parallel` gives it more) take turns, and each turn
+re-evaluates the prompt the other's turn pushed out of the cache. The warning is in
+the result's `warnings` under `--json`.
 
 ## Development
 

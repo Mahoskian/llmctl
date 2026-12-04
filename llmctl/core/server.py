@@ -23,6 +23,7 @@ def plan(
     host: str | None = None,
     port: int | None = None,
     headroom: int | None = None,
+    parallel: int | None = None,
     vision: bool = False,
     extra: list[str] | None = None,
 ) -> ServePlan:
@@ -31,6 +32,18 @@ def plan(
     host = host or cfg.host
     port = port or cfg.port
     headroom = cfg.headroom if headroom is None else headroom
+    parallel = model.parallel if parallel is None else parallel
+    if parallel < 1:
+        raise LlmctlError(
+            f"parallel must be 1 or more, not {parallel}", code=ErrorCode.INVALID_ARGUMENT
+        )
+    # Each slot would get 0 tokens. ctx 0 is the model's own context, which llmctl does not know.
+    if 0 < ctx < parallel:
+        raise LlmctlError(
+            f"{parallel} slots cannot share {ctx} tokens",
+            code=ErrorCode.INVALID_ARGUMENT,
+            hint="use fewer or a larger --ctx",
+        )
     vision = vision and model.mmproj is not None
 
     cmd = [str(cfg.server), "-m", str(model.file)]
@@ -40,7 +53,7 @@ def plan(
         "-c", str(ctx),
         "-fitt", str(headroom),
         "--jinja",
-        "--parallel", "1",
+        "--parallel", str(parallel),
         "--alias", name,  # the model id API clients see, instead of the file path
         "--host", host,
         "--port", str(port),
@@ -54,6 +67,7 @@ def plan(
         port=port,
         headroom=headroom,
         vision=vision,
+        parallel=parallel,
         command=cmd,
     )
 

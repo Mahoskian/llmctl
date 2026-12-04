@@ -44,6 +44,7 @@ headroom = 1024
 # file = "~/models/MyModel-Q6_K.gguf"
 # mmproj = "~/models/mmproj-MyModel.gguf"   # optional, for vision
 # ctx = 65536
+# parallel = 2                               # requests served at once; each gets ctx / 2
 # args = ["--temp", "1.0"]                   # extra llama-server flags
 """
 
@@ -52,6 +53,8 @@ class Model(BaseModel):
     file: Path
     mmproj: Path | None = None
     ctx: int = 65536
+    # Slots: requests served at once. llama-server splits the context between them.
+    parallel: int = 1
     args: list[str] = Field(default_factory=list)
 
 
@@ -139,9 +142,17 @@ def state_dir() -> Path:
 def parse_raw(text: str) -> Config:
     """The config exactly as the file states it, with no built-ins merged in."""
     try:
-        return Config.model_validate(tomllib.loads(text))
+        cfg = Config.model_validate(tomllib.loads(text))
     except (tomllib.TOMLDecodeError, ValidationError) as exc:
         raise LlmctlError(f"bad config file: {exc}", code=ErrorCode.BAD_CONFIG) from exc
+    for name, model in cfg.models.items():
+        if model.parallel < 1:
+            raise LlmctlError(
+                f"bad config file: model '{name}' has parallel = {model.parallel}; "
+                "it must be 1 or more",
+                code=ErrorCode.BAD_CONFIG,
+            )
+    return cfg
 
 
 def resolve_server(server: Path) -> Path:

@@ -80,6 +80,10 @@ class Controller:
 
         plan = record.plan
         probe = server.probe(plan.url)
+        # The server reports the context of one slot, which is the whole with one slot.
+        reported = probe.ctx if probe else None
+        # With ctx 0 the model sets the context, and the plan states no share of it.
+        slot_ctx = (reported or plan.slot_ctx) if plan.ctx else None
         return ServerStatus(
             state="running" if probe else "loading",
             managed=True,
@@ -87,7 +91,9 @@ class Controller:
             session=self.session.name,
             model=plan.model,
             file=str(plan.file),
-            ctx=(probe.ctx if probe else None) or plan.ctx,
+            ctx=(reported or plan.ctx) if plan.parallel == 1 else plan.ctx,
+            parallel=plan.parallel,
+            slot_ctx=slot_ctx,
             started_at=record.started_at,
             uptime_seconds=round((datetime.now(UTC) - record.started_at).total_seconds(), 1),
             log_path=self.log_path,
