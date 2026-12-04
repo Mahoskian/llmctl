@@ -370,7 +370,7 @@ def test_the_dry_run_shows_the_router_and_its_presets(monkeypatch, capsys):
     presets_file = config.state_dir() / "presets.ini"
     assert lines[0].endswith(f"--models-preset {presets_file} --host 127.0.0.1 --port 8080")
     assert lines[1] == f"# {presets_file}, written at start:"
-    # The presets follow as shell comments, so the plan still runs when piped to a shell.
+    # The presets follow as shell comments, so the output stays a command a shell takes.
     assert all(line.startswith("#") for line in lines[1:])
     assert "#   [qwen]" in lines and "#   ctk = q8_0" in lines and "#" in lines
     assert not presets_file.exists()  # a dry run writes nothing

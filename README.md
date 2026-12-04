@@ -205,19 +205,23 @@ a section per model with its file, `ctx`, `parallel`, the headroom and its `args
 a single server of it gets them. `--ctx`, `--parallel` and `--headroom` apply to every
 model, `--vision` loads each model's `mmproj`, and `start --dry-run` shows the file as
 comments under the command. Each flag in `args` becomes one key with at most one
-value, so a flag given twice or a value holding `;` or `#` is refused, and the
-settings llmctl writes win over the same flags in `args`. `llmctl start <model>` still
-starts that model on a server of its own; without the setting, `start` needs a model
-as before. `restart` writes the presets file again as it was at the start.
+value, so a flag given twice in one spelling or a value holding `;` or `#` is
+refused, and the settings llmctl writes win over the same flags in `args`. Give each
+flag once: of two spellings of one flag, such as `-ngl` and `--n-gpu-layers`, the
+router keeps the one that sorts last, not the one given last. `llmctl start <model>`
+still starts that model on a server of its own; without the setting, `start` needs a
+model as before. `restart` writes the presets file again as it was at the start.
 
 `status` of a router gives no `model`, `file` or `ctx`: a `models` line lists the
-models it can serve and a `loaded` line those it has loaded. Under `--json`, `models`
-holds each one's `name` and `state` as the router gives it (`loaded`, `unloaded`,
-`loading`, ...), and an `exit_code` once a load of it has failed; for a server of
-one model the field is left out. Every request to a
-router names its model, so `harness run`, `ask` and `env` take `--model` (`-m`), which
-a router needs; a server of one model takes no other name than its own. `bench run`
-refuses while a router runs, and `model remove` refuses a model it serves.
+models it can serve and a `loaded` line those it has loaded, and its RAM and VRAM
+count the servers it starts for them. Under `--json`, `models` holds each one's
+`name` and `state` as the router gives it (`loaded`, `unloaded`, `loading`, ...), and
+an `exit_code` once a load of it has failed; for a server of one model the field is
+left out. Every request to a router names its model, so `harness run`, `ask` and
+`env` take `--model` (`-m`), which a router needs; a server of one model takes no
+other name than its own. `harness run` of a harness already open with another model
+is refused: its session keeps the model it was opened with. `bench run` and
+`bench tools` refuse a router, and `model remove` refuses a model it serves.
 
 `harness ask` reads a harness's output as stream-json events (what Qwen Code
 prints) unless its `[harnesses.<name>]` table sets `output = "text"`, which takes

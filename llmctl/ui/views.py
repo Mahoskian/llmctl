@@ -88,7 +88,8 @@ def show_models(result: ModelList) -> None:
 def show_plan(result: ServePlan | RouterPlan) -> None:
     _plain(shlex.join(result.command))
     if isinstance(result, RouterPlan):
-        # As shell comments, so the plan still runs when piped to a shell.
+        # As shell comments, so the output stays a command a shell takes. Run by hand, that
+        # command reads the file as the last real start wrote it: a dry run writes nothing.
         _plain(f"# {result.presets_file}, written at start:")
         for line in result.presets.splitlines():
             _plain(f"#   {line}" if line else "#")
