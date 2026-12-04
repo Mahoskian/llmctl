@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import json
 import re
 from pathlib import Path
 
@@ -74,17 +73,13 @@ def add(
             )
     mmproj = mmproj.expanduser().resolve() if mmproj else find_mmproj(file)
 
-    # json.dumps gives valid TOML basic strings and arrays of strings.
-    lines = [f"\n[models.{json.dumps(name)}]", f"file = {json.dumps(str(file))}"]
+    values: dict[str, object] = {"file": str(file)}
     if mmproj is not None:
-        lines.append(f"mmproj = {json.dumps(str(mmproj))}")
-    lines.append(f"ctx = {ctx}")
+        values["mmproj"] = str(mmproj)
+    values["ctx"] = ctx
     if args:
-        lines.append(f"args = {json.dumps(args)}")
-    path = config.config_path()
-    text = path.read_text()
-    path.write_text(text.rstrip("\n") + "\n" + "\n".join(lines) + "\n")
-    config.load()  # fail loudly now if what was written does not parse
+        values["args"] = args
+    path = config.edit(lambda document: config.add_table(document, "models", name, values))
     return AddResult(name=name, file=file, ctx=ctx, mmproj=mmproj, config_path=path)
 
 
@@ -115,22 +110,6 @@ def scan(directory: Path | None = None, *, add_new: bool = False) -> ScanResult:
     return ScanResult(directory=directory, entries=entries)
 
 
-def drop_block(text: str, table: str, name: str) -> str:
-    """`text` without the [<table>.<name>] table: its header up to the next header."""
-    headers = {f"[{table}.{name}]", f"[{table}.{json.dumps(name)}]"}
-    kept: list[str] = []
-    inside = False
-    for line in text.splitlines():
-        stripped = line.strip()
-        if stripped.startswith("["):
-            inside = stripped in headers
-        if not inside:
-            kept.append(line)
-    # Removing a block can leave a run of blank lines behind; collapse it.
-    result = re.sub(r"\n{3,}", "\n\n", "\n".join(kept))
-    return result.rstrip("\n") + "\n"
-
-
 def remove(name: str, *, delete_files: bool = False) -> RemoveResult:
     """Forget a model. With `delete_files`, also delete its file from disk.
 
@@ -153,15 +132,8 @@ def remove(name: str, *, delete_files: bool = False) -> RemoveResult:
             hint="stop it first with 'llmctl stop'",
         )
 
-    path = config.config_path()
-    path.write_text(drop_block(path.read_text(), "models", name))
+    path = config.edit(lambda document: config.remove_table(document, "models", name))
     remaining = config.load().models
-    if name in remaining:
-        raise LlmctlError(
-            f"could not find the [models.{name}] block in {path}",
-            code=ErrorCode.BAD_CONFIG,
-            hint="edit it by hand",
-        )
 
     result = RemoveResult(name=name, file=model.file, config_path=path)
     if delete_files:
