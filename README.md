@@ -223,8 +223,8 @@ left out. Every request to a router names its model, so `harness run`, `ask` and
 other name than its own. `harness run` of a harness already open with another model
 is refused: its session keeps the model it was opened with. A session llmctl kept no
 record of (opened by hand or by an older llmctl) is attached to only without `--model`.
-`bench run` and
-`bench tools` refuse a router, and `model remove` refuses a model it serves.
+`bench run` and `bench tools` refuse a router, and `model remove` refuses a model it
+serves.
 
 `harness ask` reads a harness's output as stream-json events (what Qwen Code
 prints) unless its `[harnesses.<name>]` table sets `output = "text"`, which takes
