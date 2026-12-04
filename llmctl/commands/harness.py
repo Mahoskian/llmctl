@@ -165,7 +165,7 @@ def run(
         os.environ.update(settings.variables)
         os.execvp(command[0], command)
         return None
-    session = harnesses.open_session(name, command, settings)
+    session = harnesses.open_session(name, command, settings, model=model)
     if attach:
         harnesses.session_for(config.load(), name).attach()
     return session

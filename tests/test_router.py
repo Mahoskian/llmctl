@@ -781,13 +781,21 @@ def test_a_harness_open_with_one_model_is_not_reported_as_another(
 
 
 @needs_tmux
-def test_a_harness_session_llmctl_did_not_open_is_not_reported(fake, tmp_path, monkeypatch):
+def test_a_harness_session_llmctl_did_not_open_is_not_taken_for_a_model(
+    fake, tmp_path, monkeypatch
+):
     start.run("good", timeout=20)
+    monkeypatch.chdir(tmp_path)
     _add_model('\n[harnesses.nap]\ncommand = ["sleep", "60"]\n')
     session = harnesses.session_for(config.load(), "nap")
     session.create(["sleep", "60"])  # as by hand, or by an llmctl that kept no record
+
+    # A run that asks for no model attaches to it, as before the record was kept.
+    again = harness.run(["nap"], attach=False)
+    assert (again.created, again.command) == (False, ["sleep", "60"])
+    # One that asks for a model cannot be shown that the session runs it.
     with pytest.raises(LlmctlError, match="no record of what harness 'nap' runs") as error:
-        harness.run(["nap"], attach=False)
+        harness.run(["nap"], model="good", attach=False)
     assert error.value.code is ErrorCode.ALREADY_RUNNING
     assert error.value.hint == f"'tmux attach -t {session.name}' or 'llmctl harness stop nap'"
     assert session.exists()

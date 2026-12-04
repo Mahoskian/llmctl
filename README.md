@@ -220,7 +220,9 @@ an `exit_code` once a load of it has failed; for a server of one model the field
 left out. Every request to a router names its model, so `harness run`, `ask` and
 `env` take `--model` (`-m`), which a router needs; a server of one model takes no
 other name than its own. `harness run` of a harness already open with another model
-is refused: its session keeps the model it was opened with. `bench run` and
+is refused: its session keeps the model it was opened with. A session llmctl kept no
+record of (opened by hand or by an older llmctl) is attached to only without `--model`.
+`bench run` and
 `bench tools` refuse a router, and `model remove` refuses a model it serves.
 
 `harness ask` reads a harness's output as stream-json events (what Qwen Code

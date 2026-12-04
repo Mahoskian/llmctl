@@ -103,18 +103,25 @@ def _opened(session: TmuxSession) -> _Opened | None:
         return None
 
 
-def open_session(name: str, command: list[str], settings: HarnessEnv) -> HarnessSession:
+def open_session(
+    name: str, command: list[str], settings: HarnessEnv, *, model: str | None = None
+) -> HarnessSession:
     """Open `command` in the harness's tmux session, or find it already open.
 
     An open session is given back as it was opened, with the command its pane runs if that
     was short enough to keep. One opened for another model is refused: it keeps running
-    what it runs.
+    what it runs. One llmctl kept no record of (opened by hand, or by an older llmctl) is
+    given back only to a run that asked for no `model`: what it runs is unknown.
     """
     cfg = config.load()
     session = session_for(cfg, name)
     cwd = os.getcwd()
     if session.exists():
         opened = _opened(session)
+        if opened is None and model is None:
+            return HarnessSession(
+                name=name, session=session.name, command=command, cwd=cwd, created=False
+            )
         if opened is None:
             raise LlmctlError(
                 f"no record of what harness '{name}' runs",
