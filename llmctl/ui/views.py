@@ -85,6 +85,9 @@ def show_models(result: ModelList) -> None:
 
 def show_plan(result: ServePlan) -> None:
     _plain(shlex.join(result.command))
+    if result.parallel > 1:
+        # A shell comment, so the plan still runs when piped to a shell.
+        _plain(f"# {result.parallel} slots, {result.slot_ctx:,} tokens of context each")
 
 
 def show_start(result: StartResult) -> None:

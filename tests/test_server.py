@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import shlex
 import shutil
 import subprocess
 import sys
@@ -16,6 +17,7 @@ import llmctl
 from llmctl.cli import app, main
 from llmctl.commands import model, start, status
 from llmctl.core import config
+from llmctl.core.controller import Controller
 from llmctl.core.models import LlmctlError, ModelList, ServePlan, ServerStatus
 
 runner = CliRunner()
@@ -88,6 +90,95 @@ def test_plan_overrides_win():
 
 def test_zero_headroom_is_respected():
     assert start.plan("qwen", headroom=0).headroom == 0
+
+
+def _add_model(text: str) -> None:
+    path = config.config_path()
+    path.write_text(path.read_text() + text)
+
+
+def test_one_slot_by_default():
+    plan = start.plan("qwen")
+    assert (plan.parallel, plan.slot_ctx) == (1, 65536)
+    assert _value(plan.command, "--parallel") == "1"
+    assert plan.command.count("--parallel") == 1
+
+
+def test_parallel_comes_from_the_model_and_the_flag_wins():
+    _add_model('\n[models.multi]\nfile = "~/m.gguf"\nctx = 65536\nparallel = 4\n')
+    plan = start.plan("multi")
+    assert (plan.parallel, plan.slot_ctx) == (4, 16384)
+    assert _value(plan.command, "--parallel") == "4"
+
+    plan = start.plan("multi", parallel=2, ctx=10000)
+    assert (plan.parallel, plan.ctx, plan.slot_ctx) == (2, 10000, 5000)
+    assert _value(plan.command, "--parallel") == "2"
+    assert start.plan("qwen", parallel=3).parallel == 3  # the flag needs no setting
+
+
+def _main(argv, monkeypatch, capsys) -> tuple[int, str, str]:
+    """Run `llmctl argv` as the installed command does: exit code, stdout, stderr."""
+    monkeypatch.setattr("sys.argv", ["llmctl", *argv])
+    with pytest.raises(SystemExit) as exit_info:
+        main()
+    out = capsys.readouterr()
+    return exit_info.value.code, out.out, out.err
+
+
+@pytest.mark.parametrize("value", [0, -2])
+def test_a_parallel_flag_below_one_is_refused(value, monkeypatch, capsys):
+    message = f"parallel must be 1 or more, not {value}"
+    with pytest.raises(LlmctlError) as info:
+        start.plan("qwen", parallel=value)
+    assert (info.value.code, info.value.message) == ("invalid_argument", message)
+
+    argv = ["start", "qwen", f"--parallel={value}", "--dry-run"]
+    assert _main(argv, monkeypatch, capsys) == (2, "", f"error: {message}\n")
+    code, stdout, _ = _main([*argv, "--json"], monkeypatch, capsys)
+    assert (code, json.loads(stdout)["error"]["code"]) == (2, "invalid_argument")
+
+
+@pytest.mark.parametrize("value", [0, -1])
+def test_a_parallel_setting_below_one_is_refused(value, monkeypatch, capsys):
+    _add_model(f'\n[models.multi]\nfile = "~/m.gguf"\nparallel = {value}\n')
+    message = f"bad config file: model 'multi' has parallel = {value}; it must be 1 or more"
+    with pytest.raises(LlmctlError) as info:
+        config.load()
+    assert (info.value.code, info.value.message) == ("bad_config", message)
+    # The flag would win, but the file is still wrong, as it is for any other command.
+    argv = ["start", "multi", "--parallel", "2", "--dry-run"]
+    assert _main(argv, monkeypatch, capsys) == (5, "", f"error: {message}\n")
+
+
+def test_the_dry_run_shows_the_context_of_each_slot():
+    one = runner.invoke(app, ["start", "qwen", "--dry-run"])
+    assert one.exit_code == 0
+    assert one.stdout == shlex.join(start.plan("qwen").command) + "\n"  # as before slots
+
+    two = runner.invoke(app, ["start", "qwen", "--parallel", "2", "--dry-run"])
+    assert two.exit_code == 0
+    command, note = two.stdout.splitlines()
+    assert command == shlex.join(start.plan("qwen", parallel=2).command)
+    assert note == "# 2 slots, 32,768 tokens of context each"
+
+    out = runner.invoke(app, ["start", "qwen", "--parallel", "2", "--dry-run", "--json"])
+    assert json.loads(out.stdout) | {"command": None} == {
+        **start.plan("qwen", parallel=2).model_dump(mode="json"),
+        "command": None,
+        "parallel": 2,
+        "slot_ctx": 32768,
+    }
+
+
+def test_the_record_of_a_server_started_before_slots_still_loads():
+    plan = start.plan("qwen").model_dump(mode="json")
+    del plan["parallel"], plan["slot_ctx"]
+    state = config.state_dir() / "server.json"
+    state.parent.mkdir(parents=True)
+    state.write_text(json.dumps({"plan": plan, "started_at": "2026-01-01T00:00:00Z"}))
+    record = Controller(config.load()).record()
+    assert record is not None
+    assert (record.plan.parallel, record.plan.slot_ctx) == (1, 65536)
 
 
 def test_unknown_model():

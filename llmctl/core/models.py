@@ -7,7 +7,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Literal
 
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, computed_field, field_validator
 
 from .errors import ErrorCode
 
@@ -71,7 +71,16 @@ class ServePlan(BaseModel):
     port: int
     headroom: int
     vision: bool
+    # Defaulted so the record of a server started before slots were a setting still loads:
+    # that server was given one.
+    parallel: int = 1
     command: list[str]
+
+    @computed_field
+    @property
+    def slot_ctx(self) -> int:
+        """The context each slot gets: llama-server divides `ctx` between the slots."""
+        return self.ctx // self.parallel
 
     @property
     def url(self) -> str:

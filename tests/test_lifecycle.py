@@ -200,6 +200,17 @@ def test_restart_reuses_the_settings(fake):
     assert status.run().ctx == 2048
 
 
+def test_restart_keeps_the_slots_the_server_was_started_with(fake):
+    start.run("good", parallel=2, timeout=20)
+    # A changed setting is for the next start; restart repeats the last one.
+    path = config.config_path()
+    path.write_text(path.read_text().replace("ctx = 4096", "ctx = 4096\nparallel = 3"))
+    again = restart.run(timeout=20)
+    assert again.state == "running"
+    assert (again.plan.parallel, again.plan.slot_ctx) == (2, 2048)
+    assert again.plan.command[again.plan.command.index("--parallel") + 1] == "2"
+
+
 def test_restart_and_attach_need_a_server(fake):
     with pytest.raises(LlmctlError, match="nothing to restart"):
         restart.run()
