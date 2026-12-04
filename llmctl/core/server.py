@@ -37,6 +37,13 @@ def plan(
         raise LlmctlError(
             f"parallel must be 1 or more, not {parallel}", code=ErrorCode.INVALID_ARGUMENT
         )
+    # Each slot would get 0 tokens. ctx 0 is the model's own context, which llmctl does not know.
+    if 0 < ctx < parallel:
+        raise LlmctlError(
+            f"{parallel} slots cannot share a context of {ctx}",
+            code=ErrorCode.INVALID_ARGUMENT,
+            hint="use fewer or a larger --ctx",
+        )
     vision = vision and model.mmproj is not None
 
     cmd = [str(cfg.server), "-m", str(model.file)]

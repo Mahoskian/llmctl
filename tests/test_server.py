@@ -150,6 +150,19 @@ def test_a_parallel_setting_below_one_is_refused(value, monkeypatch, capsys):
     assert _main(argv, monkeypatch, capsys) == (5, "", f"error: {message}\n")
 
 
+def test_slots_that_would_get_no_context_are_refused(monkeypatch, capsys):
+    with pytest.raises(LlmctlError) as info:
+        start.plan("qwen", ctx=1000, parallel=1001)
+    assert (info.value.code, info.value.message) == (
+        "invalid_argument",
+        "1001 slots cannot share a context of 1000",
+    )
+    argv = ["start", "qwen", "--ctx", "1000", "--parallel", "1001", "--dry-run"]
+    line = "error: 1001 slots cannot share a context of 1000; use fewer or a larger --ctx\n"
+    assert _main(argv, monkeypatch, capsys) == (2, "", line)
+    assert start.plan("qwen", parallel=65536).slot_ctx == 1  # one token each is still a share
+
+
 def test_the_dry_run_shows_the_context_of_each_slot():
     one = runner.invoke(app, ["start", "qwen", "--dry-run"])
     assert one.exit_code == 0
