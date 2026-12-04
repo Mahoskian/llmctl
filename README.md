@@ -206,7 +206,8 @@ a single server of it gets them. `--ctx`, `--parallel` and `--headroom` apply to
 model, `--vision` loads each model's `mmproj`, and `start --dry-run` shows the file as
 comments under the command. Each flag in `args` becomes one key with at most one
 value, so a flag given twice in one spelling or a value holding `;` or `#` is
-refused, and the settings llmctl writes win over the same flags in `args`. Give each
+refused (`_` and `-` in a long flag count as one spelling, as llama-server reads
+them), and the settings llmctl writes win over the same flags in `args`. Give each
 flag once: of two spellings of one flag, such as `-ngl` and `--n-gpu-layers`, the
 router keeps the one that sorts last, not the one given last. `llmctl start <model>`
 still starts that model on a server of its own; without the setting, `start` needs a
