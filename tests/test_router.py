@@ -178,14 +178,14 @@ def test_slots_come_from_each_model():
 def test_args_become_keys_with_one_value_each():
     options = server._args_options(
         "m",
-        ["--no-op-offload", "-ngl", "-1", "--temp", "0.7", "-ot", "blk=CPU", "--flash-attn"],
+        ["--no-op-offload", "-ngl", "-1", "--temp", "0.7", "-ot", "blk=CPU", "-cb"],
     )
     assert options == {
         "no-op-offload": "true",
         "ngl": "-1",
         "temp": "0.7",
         "ot": "blk=CPU",
-        "flash-attn": "true",
+        "cb": "true",
     }
 
 
