@@ -99,11 +99,13 @@ class Handler(BaseHTTPRequestHandler):
         elif self.path == "/v1/models":
             body = {{"data": [{{"id": "fake-model"}}]}}
         else:
-            # As llama-server does: the context it reports is one slot's share.
+            # As llama-server does: the context it reports is one slot's share, and -c 0
+            # stands for the context the model was trained with.
             slots = int(value("--parallel"))
+            ctx = int(value("-c")) or 8192
             body = {{
                 "model_path": value("-m"),
-                "default_generation_settings": {{"n_ctx": int(value("-c")) // slots}},
+                "default_generation_settings": {{"n_ctx": ctx // slots}},
                 "total_slots": slots,
             }}
         data = json.dumps(body).encode()

@@ -163,6 +163,16 @@ def test_slots_that_would_get_no_context_are_refused(monkeypatch, capsys):
     assert start.plan("qwen", parallel=65536).slot_ctx == 1  # one token each is still a share
 
 
+def test_a_model_that_sets_its_own_context_shows_no_share_of_it():
+    _add_model('\n[models.own]\nfile = "~/m.gguf"\nctx = 0\nparallel = 2\n')
+    plan = start.plan("own")
+    assert (plan.ctx, plan.parallel, plan.slot_ctx) == (0, 2, None)
+    out = runner.invoke(app, ["start", "own", "--dry-run"])
+    assert out.stdout.splitlines()[1] == "# 2 slots, each with an equal share of the context"
+    document = json.loads(runner.invoke(app, ["start", "own", "--dry-run", "--json"]).stdout)
+    assert (document["ctx"], document["parallel"], document["slot_ctx"]) == (0, 2, None)
+
+
 def test_the_dry_run_shows_the_context_of_each_slot():
     one = runner.invoke(app, ["start", "qwen", "--dry-run"])
     assert one.exit_code == 0

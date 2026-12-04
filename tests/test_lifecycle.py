@@ -230,6 +230,22 @@ def test_status_of_a_server_still_loading_shows_the_planned_slots(fake, monkeypa
     )
 
 
+def test_status_shows_no_share_for_a_model_that_sets_its_own_context(fake):
+    path = config.config_path()
+    path.write_text(path.read_text().replace("ctx = 4096", "ctx = 0\nparallel = 2"))
+    start.run("good", timeout=20)
+    current = status.run()
+    # The server reports a share of the model's own context, but llmctl asked for none.
+    assert (current.state, current.ctx, current.parallel, current.slot_ctx) == (
+        "running",
+        0,
+        2,
+        None,
+    )
+    out = runner.invoke(app, ["status"])
+    assert "slots:   2\n" in out.stdout
+
+
 def test_restart_keeps_the_slots_the_server_was_started_with(fake):
     start.run("good", parallel=2, timeout=20)
     # A changed setting is for the next start; restart repeats the last one.

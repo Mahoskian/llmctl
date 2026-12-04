@@ -78,9 +78,10 @@ class ServePlan(BaseModel):
 
     @computed_field
     @property
-    def slot_ctx(self) -> int:
-        """The context each slot gets: llama-server divides `ctx` between the slots."""
-        return self.ctx // self.parallel
+    def slot_ctx(self) -> int | None:
+        """The context each slot gets: llama-server divides `ctx` between the slots. None
+        for ctx 0, which leaves the context to the model and so is not known here."""
+        return self.ctx // self.parallel if self.ctx else None
 
     @property
     def url(self) -> str:

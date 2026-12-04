@@ -87,7 +87,10 @@ def show_plan(result: ServePlan) -> None:
     _plain(shlex.join(result.command))
     if result.parallel > 1:
         # A shell comment, so the plan still runs when piped to a shell.
-        _plain(f"# {result.parallel} slots, {result.slot_ctx:,} tokens of context each")
+        if result.slot_ctx is None:  # ctx 0: the model sets the context
+            _plain(f"# {result.parallel} slots, each with an equal share of the context")
+        else:
+            _plain(f"# {result.parallel} slots, {result.slot_ctx:,} tokens of context each")
 
 
 def show_start(result: StartResult) -> None:
@@ -129,8 +132,9 @@ def show_status(result: ServerStatus) -> None:
     console.print(f"state:   {_state(result.state)}", highlight=False)
     rows = [("url", result.url), ("model", result.model), ("file", result.file)]
     rows.append(("context", f"{result.ctx:,}" if result.ctx else None))
-    if result.parallel and result.parallel > 1 and result.slot_ctx:
-        rows.append(("slots", f"{result.parallel} ({result.slot_ctx:,} context each)"))
+    if result.parallel and result.parallel > 1:
+        share = f" ({result.slot_ctx:,} context each)" if result.slot_ctx else ""
+        rows.append(("slots", f"{result.parallel}{share}"))
     if result.uptime_seconds is not None:
         rows.append(("uptime", _duration(result.uptime_seconds)))
     rows += [("session", result.session), ("log", result.log_path)]
