@@ -139,6 +139,10 @@ def show_status(result: ServerStatus) -> None:
             _plain(f"{'vram:':<8} {_gb(res.vram_mib)} of {_gb(res.gpu_total_mib)}")
         for other in res.others:
             _plain(f"{'':<8} {other.name} is also holding {_gb(other.vram_mib)} of VRAM")
+        if len(res.gpus) > 1:  # one card: its total is already on the vram line
+            for card in res.gpus:
+                used = f"{_gb(card.used_mib)} of {_gb(card.total_mib)} in use"
+                _plain(f"{f'gpu {card.index}:':<8} {card.name}, {used}")
     if not result.managed:
         _plain("This server was not started by llmctl, so stop/restart/attach do not apply.")
 
