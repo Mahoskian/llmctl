@@ -13,8 +13,8 @@ import pytest
 from typer.testing import CliRunner
 
 from llmctl.cli import app, main
-from llmctl.commands import bench, model, restart, start, status, stop
-from llmctl.core import config, gpu, server
+from llmctl.commands import bench, harness, model, restart, start, status, stop
+from llmctl.core import config, gpu, jobs, server
 from llmctl.core.controller import Controller, Record
 from llmctl.core.errors import ErrorCode
 from llmctl.core.models import GpuCard, GpuInfo, GpuProcess, LlmctlError, RouterPlan, ServePlan
@@ -544,3 +544,56 @@ def test_descends_follows_the_parents():
     finally:
         child.terminate()
         child.wait()
+
+
+# --------------------------------------------------------------- harnesses
+
+
+@needs_tmux
+def test_a_harness_picks_one_of_the_routers_models_by_name(fake, monkeypatch, capsys):
+    _router_mode()
+    start.run(timeout=20)
+    env = harness.env(model="mute")
+    assert (env.model, env.variables["OPENAI_MODEL"]) == ("mute", "mute")
+    assert env.url == f"http://127.0.0.1:{fake}/v1"
+    assert harness.resolve(["qwen"], env)[-2:] == ["--model", "mute"]
+
+    code, stdout, _ = _main(["harness", "env", "--model", "good", "--json"], monkeypatch, capsys)
+    assert (code, json.loads(stdout)["model"]) == (0, "good")
+
+
+@needs_tmux
+def test_a_router_needs_the_model_named(fake, monkeypatch, capsys):
+    _router_mode()
+    start.run(timeout=20)
+    with pytest.raises(LlmctlError, match="name one with --model") as error:
+        harness.env()
+    assert error.value.code is ErrorCode.INVALID_ARGUMENT
+    assert error.value.hint == "its models: good, broken, mute, deaf"
+    with pytest.raises(LlmctlError, match="the router has no model 'qwen'") as error:
+        harness.env(model="qwen")
+    assert error.value.code is ErrorCode.MODEL_NOT_FOUND
+
+    code, stdout, _ = _main(["harness", "ask", "agent", "do it", "--json"], monkeypatch, capsys)
+    assert (code, json.loads(stdout)["error"]["code"]) == (2, "invalid_argument")
+
+
+@needs_tmux
+def test_a_harness_task_goes_to_the_model_named(fake, tmp_path):
+    _router_mode()
+    agent = tmp_path / "fake-agent"
+    _add_model(f'\n[harnesses.named]\ncommand = ["{agent}", "-m", "{{model}}"]\nask = []\n')
+    start.run(timeout=20)
+    outcome = harness.ask("named", "do it", model="good")
+    assert outcome.state == "done"
+    assert jobs.load(outcome.job).command[1:3] == ["-m", "good"]
+
+
+@needs_tmux
+def test_a_server_of_one_model_takes_its_own_name_only(fake):
+    start.run("good", timeout=20)
+    assert harness.env().model == "fake-model"  # as before: the id the server lists
+    assert harness.env(model="good").model == "fake-model"
+    with pytest.raises(LlmctlError, match="the server serves 'fake-model', not 'mute'") as error:
+        harness.env(model="mute")
+    assert error.value.code is ErrorCode.MODEL_NOT_FOUND
